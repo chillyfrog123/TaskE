@@ -1,0 +1,66 @@
+[package]
+name = "taske"
+version = "0.5.0"
+edition = "2024"
+publish = false
+
+[features]
+ui-tests = ["gpui_platform/test-support"]
+
+[[bin]]
+name = "TaskE"
+path = "src/main.rs"
+
+[dependencies]
+smallvec = "1"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_DXCore", "Wdk_Graphics_Direct3D"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+anyhow = "1"
+jiff = "0.2"
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-channel = "2"
+roxmltree = "0.21.3"
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_Graphics_Direct3D",
+    "Wdk_System_SystemInformation",
+    "Wdk_System_Threading",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Environment",
+    "Win32_System_Power",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Security",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+strip = "symbols"
+codegen-units = 8
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+debug = 0
