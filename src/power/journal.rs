@@ -14,6 +14,20 @@ pub fn root() -> PathBuf {
         .join("TaskEPower")
 }
 
+pub fn validated_snapshot(local: &Path, root: &Path) -> io::Result<Vec<u8>> {
+    let mut snapshot: Stored = serde_json::from_slice(&fs::read(local.join("power.json"))?)?;
+    if root.join("power.json").exists() {
+        let old: Stored = serde_json::from_slice(&fs::read(root.join("power.json"))?)?;
+        if old.sequence > snapshot.sequence && snapshot.sequence != 0 {
+            return Err(io::Error::other("Newer service history exists"));
+        }
+        snapshot.sequence = snapshot.sequence.max(old.sequence);
+        snapshot.reset_id = old.reset_id;
+    }
+    snapshot.anchor = None;
+    Ok(serde_json::to_vec(&snapshot)?)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Entry {
     seq: u64,

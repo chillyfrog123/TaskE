@@ -1,5 +1,9 @@
 # TaskE background services
 
+In builds with embedded monitors, open **Settings → Services** and choose **Install** for either monitor. Approve the Windows prompt with the same account. **Update** installs the bundled copy when it differs and preserves startup settings and running state. **Uninstall** removes the service and executable while retaining measurements for reinstall. Recording while TaskE is closed requires the corresponding service to be running.
+
+## Legacy v0.6.0 package
+
 Extract the full Windows ZIP. Close the TaskE window before installing or updating a service. In PowerShell 7, open the extracted folder and run the command for each monitor you want.
 
 ```powershell

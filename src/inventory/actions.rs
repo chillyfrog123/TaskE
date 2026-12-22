@@ -1,4 +1,6 @@
+mod setup;
 use super::*;
+pub use setup::{Setup, setup_monitor};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     os::windows::{
@@ -444,6 +446,8 @@ pub struct MonitorState {
     pub can_stop: bool,
     pub stopped: bool,
     pub automatic: Option<bool>,
+    pub installed: bool,
+    pub update: bool,
 }
 impl MonitorState {
     pub fn allows(&self, action: ServiceAction) -> bool {
@@ -453,9 +457,17 @@ impl MonitorState {
         }
     }
 }
+pub fn installed(name: &str) -> bool {
+    !matches!(
+        open_with_access(name, SERVICE_QUERY_STATUS),
+        Err(ERROR_SERVICE_DOES_NOT_EXIST)
+    )
+}
 pub fn monitor_state(name: &str) -> Result<MonitorState, String> {
     match open_with_access(name, SERVICE_QUERY_STATUS).and_then(|handle| status(&handle)) {
         Ok(s) => Ok(MonitorState {
+            installed: true,
+            update: setup::outdated(name),
             automatic: open_with_access(name, SERVICE_QUERY_CONFIG)
                 .and_then(|h| start_type(&h))
                 .ok()
@@ -465,7 +477,15 @@ pub fn monitor_state(name: &str) -> Result<MonitorState, String> {
             stopped: s.dwCurrentState == SERVICE_STOPPED,
             can_stop: s.dwControlsAccepted & SERVICE_ACCEPT_STOP != 0,
         }),
-        Err(ERROR_SERVICE_DOES_NOT_EXIST) => Err("Not installed".into()),
+        Err(ERROR_SERVICE_DOES_NOT_EXIST) => Ok(MonitorState {
+            label: "Not installed",
+            installed: false,
+            update: false,
+            automatic: None,
+            running: false,
+            stopped: false,
+            can_stop: false,
+        }),
         Err(code) => Err(message(code)),
     }
 }
@@ -519,6 +539,9 @@ fn elevate(operation: &str, target: &str) -> WinResult<()> {
 }
 
 fn elevated_action(operation: &str, target: &str) -> WinResult<()> {
+    if let Some(action) = Setup::parse(operation) {
+        return setup::perform(action, target);
+    }
     let action = match operation {
         "monitor-auto" | "monitor-manual" => {
             return set_monitor_mode(target, operation == "monitor-auto", false);

@@ -35,15 +35,51 @@ fn next_tick(now: SystemTime, step: u8) -> Duration {
     Duration::from_millis(500 * u64::from(step) + 250) - Duration::from_nanos(u64::from(phase))
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Request {
     Config(u8, Retention),
     Processes(bool),
     Power(crate::power::Config),
     ResetPower,
+    Handoff {
+        power: bool,
+        preparing: bool,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 pub type Control = mpsc::Sender<Request>;
+pub fn manage(control: &Control, name: &str, op: crate::inventory::Setup) -> Result<(), String> {
+    let handoff = |preparing| {
+        let (reply, rx) = mpsc::channel();
+        control
+            .send(Request::Handoff {
+                power: name == "TaskEPower",
+                preparing,
+                reply,
+            })
+            .map_err(|_| "Monitor is shutting down.")?;
+        rx.recv().map_err(|_| "Monitor is shutting down.")?
+    };
+    handoff(true)?;
+    let result = crate::inventory::setup_monitor(name, op);
+    let resumed = handoff(false);
+    result.and(resumed)
+}
+fn local_power(dir: &std::path::Path, h: &mut crate::power::History) -> Result<(), String> {
+    h.disconnect();
+    h.service_status = None;
+    h.flush(dir);
+    if h.error {
+        return Err("Could not save local power history.".into());
+    }
+    std::fs::write(dir.join("power-local"), b"1").map_err(|e| e.to_string())?;
+    if dir.join("power-service").exists() {
+        std::fs::remove_file(dir.join("power-service")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub struct Worker {
     pub control: Control,
     handle: thread::JoinHandle<()>,
@@ -58,6 +94,7 @@ impl Worker {
             let mut clocks = ClockSampler::new(&hardware.adapters);
             let prefs = Preferences::read(&dir);
             let mut service = crate::power::journal::Client::connect(&dir);
+            let mut preparing_power = false;
             let mut power_sensor = (service.is_none() && prefs.power.enabled)
                 .then(|| crate::power::Sensor::new(&hardware));
             let mut power_config = prefs.power.clone();
@@ -73,7 +110,9 @@ impl Worker {
                 let batch = internet.reader.update(snapshot);
                 internet.add_events(batch);
             }
-            let mut managed = internet.reader.active();
+            let mut managed =
+                internet.reader.active() && crate::inventory::installed("TaskENetwork");
+            internet.standalone = !managed;
             let mut power = crate::power::History::default();
             if let Some(client) = service.as_mut() {
                 if client.refresh(&mut power).is_err() {
@@ -100,6 +139,67 @@ impl Worker {
             loop {
                 match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     Ok(Request::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Ok(Request::Handoff {
+                        power,
+                        preparing,
+                        reply,
+                    }) => {
+                        let result = (|| -> Result<(), String> {
+                            let mut data = state.lock().unwrap();
+                            if !power {
+                                if let Some(snapshot) = crate::internet::etw::snapshot() {
+                                    let batch = data.internet.reader.update(snapshot);
+                                    data.internet.add_events(batch);
+                                }
+                                data.internet.save(&dir);
+                                if !preparing {
+                                    managed = crate::inventory::installed("TaskENetwork");
+                                    data.internet.standalone = !managed;
+                                    apps = Default::default();
+                                }
+                                return Ok(());
+                            }
+                            if preparing {
+                                if service.is_none() {
+                                    data.power.flush(&dir);
+                                    if data.power.error {
+                                        return Err("Could not save power history.".into());
+                                    }
+                                    let control = crate::power::journal::root().join("control");
+                                    if control.is_dir() {
+                                        crate::storage::save(&control, "config", &power_config)
+                                            .map_err(|e| e.to_string())?;
+                                    }
+                                    preparing_power = true;
+                                }
+                            } else {
+                                preparing_power = false;
+                                if crate::inventory::installed("TaskEPower") {
+                                    let mut client = crate::power::journal::Client::default();
+                                    power_sensor = None;
+                                    service = Some(Default::default());
+                                    std::fs::write(dir.join("power-service"), b"TaskEPower v1")
+                                        .map_err(|e| e.to_string())?;
+                                    if dir.join("power-local").exists() {
+                                        let _ = std::fs::remove_file(dir.join("power-local"));
+                                    }
+                                    client.refresh(&mut data.power).map_err(|e| e.to_string())?;
+                                    service = Some(client);
+                                } else if let Some(client) = service.as_mut() {
+                                    client.refresh(&mut data.power).map_err(|e| e.to_string())?;
+                                    local_power(&dir, &mut data.power)?;
+                                    service = None;
+                                    power_sensor = power_config
+                                        .enabled
+                                        .then(|| crate::power::Sensor::new(&data.hardware));
+                                }
+                            }
+                            Ok(())
+                        })();
+                        let _ = reply.send(result);
+                        let _ = wake.try_send(state.clone());
+                        continue;
+                    }
                     Ok(Request::Config(new, retention)) => {
                         if new != step {
                             step = new;
@@ -217,6 +317,7 @@ impl Worker {
                     if let Some(snapshot) = events {
                         let batch = data.internet.reader.update(snapshot);
                         data.internet.add_events(batch);
+                        data.internet.standalone = false;
                         apps = Default::default();
                     } else {
                         data.internet.etw_loss = None;
@@ -234,7 +335,7 @@ impl Worker {
                         if !power_config.enabled {
                             data.power.disconnect();
                         }
-                    } else {
+                    } else if !preparing_power {
                         data.power.record(
                             reading,
                             now.duration_since(UNIX_EPOCH)

@@ -6,7 +6,7 @@ A native Windows task manager with resource, power and network history.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows)
 ![Rust](https://img.shields.io/badge/Rust-GPUI-000000?style=flat-square&logo=rust)
-![Version](https://img.shields.io/badge/release-v0.6.0-FF963C?style=flat-square)
+![Version](https://img.shields.io/badge/release-v0.6.1-FF963C?style=flat-square)
 
 [**Download TaskE**](https://github.com/chillyfrog123/TaskE/releases/latest) · [User guide](docs/usage.md) · [Background services](service/README.md)
 
@@ -36,18 +36,17 @@ Screenshots use sample data. Power readings combine available sensors and estima
 
 ## Getting started
 
-Extract the [Windows x64 release](https://github.com/chillyfrog123/TaskE/releases/latest) and run **TaskE.exe**. The app uses the Microsoft Visual C++ x64 runtime.
+Download and run [**TaskE.exe** for Windows x64](https://github.com/chillyfrog123/TaskE/releases/latest/download/TaskE.exe). The app uses the Microsoft Visual C++ x64 runtime.
 
-For **24/7 history**, close TaskE and [install either or both optional services](service/README.md). Power Monitor saves energy and charts. Network Monitor uses ETW to track TCP and UDP by app and adapter. Under **Settings → Services**, check status, start, stop, restart or toggle **Start with Windows** for each service. Windows may request administrator approval.
+For **24/7 history**, open **Settings → Services**. Both monitors are built into **TaskE.exe**. No scripts or separate downloads are needed. Install, update or uninstall each independently with Windows administrator approval. History stays on disk. Power Monitor saves energy and charts. Network Monitor tracks TCP and UDP by app and adapter using ETW. Each service has status, start, stop, restart and **Start with Windows** controls. For v0.6.0 see the [legacy instructions](service/README.md).
 
 ## Build from source
 
 Use stable MSVC Rust, Visual Studio 2022 C++ Build Tools and a Windows SDK with fxc.exe.
 
 ```powershell
-cargo +stable-x86_64-pc-windows-msvc build --locked --release
+cargo +stable-x86_64-pc-windows-msvc build --locked --release --bin TaskE
 cargo +stable-x86_64-pc-windows-msvc test --locked --release --bin TaskE
-.\service\build.cmd
 ```
 
-Cargo places TaskE and TaskEPower in `target\release`. The C++ build places TaskENetwork in `dist`.
+Cargo builds both monitors and embeds them in `target\release\TaskE.exe`.

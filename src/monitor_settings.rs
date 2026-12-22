@@ -3,6 +3,7 @@ use crate::{
     inventory::{
         self, MonitorState,
         ServiceAction::{self, *},
+        Setup,
     },
     ui::*,
 };
@@ -17,10 +18,16 @@ const SERVICES: [(&str, &str, &str); 2] = [
 enum Command {
     Run(ServiceAction),
     Autostart(bool),
+    Manage(Setup),
 }
 impl Command {
     fn allowed(self, state: &MonitorState) -> bool {
         match self {
+            Self::Manage(Setup::Install) => !state.installed,
+            Self::Manage(Setup::Update) => {
+                state.installed && state.update && (state.running || state.stopped)
+            }
+            Self::Manage(Setup::Uninstall) => state.installed && (state.running || state.stopped),
             Self::Run(action) => state.allows(action),
             Self::Autostart(on) => state.automatic == Some(!on),
         }
@@ -32,6 +39,7 @@ pub struct Monitor {
     state: Option<Result<MonitorState, String>>,
     busy: Option<Command>,
     checking: bool,
+    confirm: bool,
     error: Option<String>,
     revision: u64,
 }
@@ -78,6 +86,12 @@ impl TaskE {
         {
             return;
         }
+        if matches!(action, Command::Manage(Setup::Uninstall)) && !slot.confirm {
+            slot.confirm = true;
+            cx.notify();
+            return;
+        }
+        slot.confirm = false;
         // Ignore an in-flight status query from before this command.
         slot.revision += 1;
         slot.checking = false;
@@ -85,8 +99,10 @@ impl TaskE {
         slot.error = None;
         cx.notify();
         let name = SERVICES[i].0;
+        let control = self.control.clone();
         let task = cx.background_executor().spawn(async move {
             let error = match action {
+                Command::Manage(op) => crate::monitor::manage(&control, name, op),
                 Command::Run(action) => inventory::control_service(name, action),
                 Command::Autostart(on) => inventory::monitor_autostart(name, on),
             }
@@ -113,6 +129,14 @@ impl TaskE {
             let slot = &self.monitors[i];
             let state = slot.state.as_ref().and_then(|s| s.as_ref().ok());
             let (status, color) = match slot.busy {
+                Some(Command::Manage(op)) => (
+                    match op {
+                        Setup::Install => "Installing…",
+                        Setup::Update => "Updating…",
+                        Setup::Uninstall => "Uninstalling…",
+                    },
+                    p.accent,
+                ),
                 Some(Command::Run(Start)) => ("Starting…", p.accent),
                 Some(Command::Run(Stop)) => ("Stopping…", p.accent),
                 Some(Command::Run(Restart)) => ("Restarting…", p.accent),
@@ -196,6 +220,75 @@ impl TaskE {
                             }),
                     )
                 });
+            let installed = state.is_some_and(|s| s.installed);
+            let mut manage = row().gap(px(8.)).flex_wrap();
+            if slot.confirm {
+                manage = manage
+                    .child(label("Keep history and remove the service?", 12., p.text))
+                    .child(
+                        button(("cancel-remove", i), p)
+                            .h(px(30.))
+                            .px(px(10.))
+                            .child(label("Cancel", 13., p.text))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.monitors[i].confirm = false;
+                                cx.notify();
+                            })),
+                    );
+            } else if installed {
+                manage = manage
+                    .child(label(
+                        if state.is_some_and(|s| s.update) {
+                            "Update available"
+                        } else {
+                            "Up to date"
+                        },
+                        12.,
+                        p.muted,
+                    ))
+                    .child(stretch());
+            }
+            for (j, (op, title)) in [
+                (Setup::Install, "Install"),
+                (Setup::Update, "Update"),
+                (
+                    Setup::Uninstall,
+                    if slot.confirm {
+                        "Confirm uninstall"
+                    } else {
+                        "Uninstall"
+                    },
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let cmd = Command::Manage(op);
+                if !state.is_some_and(|s| cmd.allowed(s)) || slot.confirm && op != Setup::Uninstall
+                {
+                    continue;
+                }
+                let color = if op == Setup::Uninstall {
+                    p.alert
+                } else {
+                    p.accent
+                };
+                manage = manage.child(
+                    button(("setup-monitor", 3 * i + j), p)
+                        .h(px(30.))
+                        .px(px(12.))
+                        .bg(p.pane)
+                        .border_1()
+                        .border_color(p.edge)
+                        .child(semibold(title, 13., color))
+                        .when(slot.busy.is_some(), |b| b.opacity(0.5).cursor_default())
+                        .when(slot.busy.is_none(), |b| {
+                            b.on_click(
+                                cx.listener(move |app, _, _, cx| app.change_monitor(i, cmd, cx)),
+                            )
+                        }),
+                );
+            }
             let error = slot
                 .error
                 .as_ref()
@@ -224,9 +317,10 @@ impl TaskE {
                             .gap(px(10.))
                             .justify_between()
                             .child(label(name, 12., p.muted))
-                            .child(controls),
+                            .when(installed, |el| el.child(controls)),
                     )
-                    .child(startup)
+                    .when(installed, |el| el.child(startup))
+                    .when(state.is_some(), |el| el.child(manage))
                     .when_some(error, |el, msg| {
                         el.child(
                             div()
@@ -237,7 +331,7 @@ impl TaskE {
                     }),
             );
         }
-        content.child(div().text_size(px(12.)).text_color(p.muted).child("Changing startup leaves the current service running or stopped. Windows may ask for administrator approval."))
+        content.child(div().text_size(px(12.)).text_color(p.muted).child("Services are bundled with TaskE. Uninstalling keeps your history. Windows may ask for administrator approval."))
     }
 }
 #[cfg(test)]
@@ -254,6 +348,8 @@ mod tests {
             let status = MonitorState {
                 label: "",
                 automatic: Some(true),
+                installed: true,
+                update: false,
                 running,
                 stopped,
                 can_stop,

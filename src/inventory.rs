@@ -1,8 +1,8 @@
 //! Native Windows snapshots and user-initiated actions, run on background workers.
 mod actions;
 pub use actions::{
-    MonitorState, ServiceAction, admin_main, control_service, monitor_autostart, monitor_state,
-    set_startup,
+    MonitorState, ServiceAction, Setup, admin_main, control_service, installed, monitor_autostart,
+    monitor_state, set_startup, setup_monitor,
 };
 
 use std::{

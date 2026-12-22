@@ -28,6 +28,8 @@ pub struct History {
     pub etw_loss: Option<u64>,
     #[serde(default)]
     pub reader: etw::Reader,
+    #[serde(skip)]
+    pub standalone: bool,
     apps: BTreeMap<String, u64>,
     #[serde(skip)]
     last: Option<Instant>,
@@ -112,7 +114,7 @@ impl History {
                 .find(|r| &r.0 == id)
                 .map_or((0, 0), |r| (r.2, r.3));
             // The service owns cumulative octets. Local deltas drive only the live graph.
-            if !self.reader.active() {
+            if self.standalone || !self.reader.active() {
                 l.down += a;
                 l.up += b;
             }
@@ -152,7 +154,7 @@ impl History {
         match self.etw_loss {
             Some(0) => "ETW live",
             Some(_) => "ETW · gaps",
-            None if self.reader.active() => "Waiting for service",
+            None if !self.standalone && self.reader.active() => "Waiting for service",
             None => "Estimated",
         }
     }
