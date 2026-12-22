@@ -4,12 +4,17 @@ mod chart;
 mod clocks;
 mod dashboard;
 mod history;
+mod internet;
 mod inventory;
 mod metrics;
 mod monitor;
+mod monitor_settings;
+mod power;
+mod power_view;
 mod processes;
 mod settings;
 mod shortcut;
+mod storage;
 mod tables;
 mod ui;
 #[cfg(all(test, feature = "ui-tests"))]
@@ -42,12 +47,16 @@ enum Page {
     Services,
     Processes,
     Settings,
+    Power,
+    Internet,
 }
-const TABS: [Page; 4] = [
+const TABS: [Page; 6] = [
     Page::Monitor,
     Page::Processes,
     Page::Services,
     Page::Autostart,
+    Page::Power,
+    Page::Internet,
 ];
 
 impl Page {
@@ -58,6 +67,8 @@ impl Page {
             Self::Services => ("Services", "services"),
             Self::Processes => ("Processes", "processes"),
             Self::Settings => ("Settings", "settings"),
+            Self::Internet => ("Internet", "network"),
+            Self::Power => ("Power", "bolt"),
         }
     }
 }
@@ -75,7 +86,11 @@ struct TaskE {
     control: monitor::Control,
     dir: PathBuf,
     focus: FocusHandle,
-    integration: bool,
+    settings_section: settings::Section,
+    monitors: [monitor_settings::Monitor; 2],
+    power: power_view::PowerView,
+    adapter: Option<String>,
+    editing_adapters: bool,
     recording: bool,
     shortcut_error: Option<String>,
     save_error: bool,
@@ -124,13 +139,22 @@ impl TaskE {
                             app.refresh_group_names(cx);
                             cx.notify();
                         }
+                        app.power.state = Some(state.clone());
                         app.dashboard.receive(state);
                         if !visible {
                             return;
                         }
                         match app.page {
-                            Page::Monitor => cx.notify(),
-                            Page::Settings if had_error != app.dashboard.storage_error => {
+                            Page::Monitor | Page::Power | Page::Internet => cx.notify(),
+                            Page::Settings
+                                if app.settings_section == settings::Section::Services =>
+                            {
+                                app.refresh_monitors(cx);
+                            }
+                            Page::Settings
+                                if app.settings_section == settings::Section::Internet
+                                    || had_error != app.dashboard.storage_error =>
+                            {
                                 cx.notify()
                             }
                             Page::Services if last_services.elapsed() >= Duration::from_secs(5) => {
@@ -160,7 +184,11 @@ impl TaskE {
             icons: app_icons::AppIcons::default(),
             dir,
             focus,
-            integration: false,
+            settings_section: Default::default(),
+            monitors: Default::default(),
+            adapter: None,
+            editing_adapters: false,
+            power: Default::default(),
             recording: false,
             shortcut_error,
             save_error: false,
@@ -190,6 +218,7 @@ impl TaskE {
         cx.notify();
     }
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.editing_adapters = false;
         self.tab_menu = None;
         self.tables.dismiss_menu();
         self.tables.close_details();
@@ -197,9 +226,14 @@ impl TaskE {
         if self.page == Page::Processes && page != Page::Processes {
             let _ = self.control.send(monitor::Request::Processes(false));
         }
+        self.cancel_power_edit();
         self.page = page;
+        if page == Page::Settings && self.settings_section == settings::Section::Services {
+            self.refresh_monitors(cx);
+        }
         self.recording = false;
         self.dashboard.hover = None;
+        self.power.clear_hover();
         if matches!(page, Page::Autostart | Page::Services | Page::Processes) {
             self.refresh(cx);
         }
@@ -300,6 +334,9 @@ impl TaskE {
 
     fn key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &ev.keystroke;
+        if self.page == Page::Settings && self.edit_power_key(key, cx) {
+            return;
+        }
         if key.key == "escape" && self.tab_menu.take().is_some() {
             cx.notify();
             return;
@@ -326,6 +363,7 @@ impl TaskE {
                 "2" => self.prefs.tabs.get(1).copied(),
                 "3" => self.prefs.tabs.get(2).copied(),
                 "4" => self.prefs.tabs.get(3).copied(),
+                "5" => self.prefs.tabs.get(4).copied(),
                 "," => Some(Page::Settings),
                 _ => None,
             };
@@ -336,7 +374,9 @@ impl TaskE {
         }
         match self.page {
             Page::Autostart | Page::Services | Page::Processes => self.table_key(key, cx),
-            Page::Monitor if key.key == "escape" && self.tables.menu_open() => {
+            Page::Monitor | Page::Power | Page::Internet
+                if key.key == "escape" && self.tables.menu_open() =>
+            {
                 self.tab_menu = None;
                 self.tables.dismiss_menu();
                 cx.notify();
@@ -359,6 +399,8 @@ impl Render for TaskE {
             Page::Monitor => self.dashboard_view(p, window, cx),
             Page::Autostart | Page::Services | Page::Processes => self.table_view(p, cx),
             Page::Settings => self.settings_view(p, cx),
+            Page::Internet => self.internet_view(p, cx),
+            Page::Power => self.power_view(p, window, cx),
         };
         col()
             .relative()
@@ -462,13 +504,15 @@ fn main() {
             let (worker, events) = monitor::Worker::start(dir.clone());
             let control = worker.control.clone();
             let mut worker = Some(worker);
-            cx.on_window_closed(move |cx, _| {
+            // The platform also invokes app-quit handlers for Windows session shutdown.
+            cx.on_app_quit(move |_| {
                 if let Some(worker) = worker.take() {
                     worker.shutdown();
                 }
-                cx.quit();
+                std::future::ready(())
             })
             .detach();
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
             let mut dimensions = size(px(1210.), px(804.));
             if let Some(display) = cx.primary_display() {
                 let screen = display.bounds().size;

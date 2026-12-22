@@ -1,6 +1,7 @@
 [package]
 name = "taske"
-version = "0.5.0"
+default-run = "TaskE"
+version = "0.6.0"
 edition = "2024"
 publish = false
 
@@ -11,9 +12,14 @@ ui-tests = ["gpui_platform/test-support"]
 name = "TaskE"
 path = "src/main.rs"
 
+[[bin]]
+name = "TaskEPower"
+path = "src/power_daemon.rs"
+test = false
+
 [dependencies]
 smallvec = "1"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_DXCore", "Wdk_Graphics_Direct3D"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_DXCore", "Wdk_Graphics_Direct3D", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Wmi"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 anyhow = "1"
 jiff = "0.2"
@@ -29,12 +35,13 @@ windows-sys = { version = "0.61.2", features = [
     "Wdk_System_Threading",
     "Win32_Storage_FileSystem",
     "Win32_System_Environment",
+    "Win32_System_Memory",
     "Win32_System_Power",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_NetworkManagement_IpHelper",
-    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",

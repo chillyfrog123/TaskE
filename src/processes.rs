@@ -471,3 +471,57 @@ mod tests {
         );
     }
 }
+
+// Read only network counters here. No process handles or path lookups while
+// the Processes page is closed.
+#[derive(Default)]
+pub struct NetworkSampler {
+    buffer: Vec<u64>,
+    previous: HashMap<(usize, u64), u64>,
+    next: HashMap<(usize, u64), u64>,
+}
+
+impl NetworkSampler {
+    pub fn sample(&mut self) -> Result<Vec<(u32, String, u64)>, String> {
+        let mut bytes = query(&mut self.buffer)?;
+        self.next.clear();
+        let mut totals = Vec::new();
+        loop {
+            let (header, ext, name) = record(bytes)?;
+            if header.pid != 0
+                && let Some(n) = counters(&header, ext).network
+            {
+                let key = (header.pid, header.created);
+                self.next.insert(key, n);
+                if let Some(&old) = self.previous.get(&key)
+                    && n > old
+                {
+                    let words = name
+                        .chunks_exact(2)
+                        .map(|w| u16::from_le_bytes([w[0], w[1]]));
+                    let name: String = char::decode_utf16(words)
+                        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                        .collect();
+                    totals.push((
+                        header.pid as u32,
+                        if name.is_empty() {
+                            "Unknown".into()
+                        } else {
+                            name
+                        },
+                        n - old,
+                    ));
+                }
+            }
+            if header.next == 0 {
+                break;
+            }
+            bytes = &bytes[header.next as usize..];
+        }
+        std::mem::swap(&mut self.previous, &mut self.next);
+        if self.previous.is_empty() {
+            return Err("Network counters unavailable".into());
+        }
+        Ok(totals)
+    }
+}

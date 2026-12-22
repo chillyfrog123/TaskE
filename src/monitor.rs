@@ -14,6 +14,8 @@ use std::{
 
 pub struct State {
     pub hardware: Hardware,
+    pub internet: crate::internet::History,
+    pub power: crate::power::History,
     pub history: History,
     pub latest: Option<Frame>,
     pub clocks: Clocks,
@@ -33,10 +35,12 @@ fn next_tick(now: SystemTime, step: u8) -> Duration {
     Duration::from_millis(500 * u64::from(step) + 250) - Duration::from_nanos(u64::from(phase))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Request {
     Config(u8, Retention),
     Processes(bool),
+    Power(crate::power::Config),
+    ResetPower,
     Shutdown,
 }
 pub type Control = mpsc::Sender<Request>;
@@ -53,13 +57,35 @@ impl Worker {
             let hardware = sampler.hardware().clone();
             let mut clocks = ClockSampler::new(&hardware.adapters);
             let prefs = Preferences::read(&dir);
+            let mut service = crate::power::journal::Client::connect(&dir);
+            let mut power_sensor = (service.is_none() && prefs.power.enabled)
+                .then(|| crate::power::Sensor::new(&hardware));
+            let mut power_config = prefs.power.clone();
             let mut history = History::open(
                 &dir,
                 hardware.adapters.iter().map(|g| g.id.clone()).collect(),
             );
             history.set_retention(prefs.retention);
+            let mut apps = processes::NetworkSampler::default();
+            let _ = apps.sample();
+            let mut internet = crate::internet::History::open(&dir);
+            if let Some(snapshot) = crate::internet::etw::snapshot() {
+                let batch = internet.reader.update(snapshot);
+                internet.add_events(batch);
+            }
+            let mut managed = internet.reader.active();
+            let mut power = crate::power::History::default();
+            if let Some(client) = service.as_mut() {
+                if client.refresh(&mut power).is_err() {
+                    power.error = true;
+                }
+            } else {
+                power = crate::power::History::open(&dir);
+            }
             let state = Arc::new(Mutex::new(State {
                 history,
+                internet,
+                power,
                 hardware,
                 latest: None,
                 processes: None,
@@ -80,6 +106,53 @@ impl Worker {
                             deadline = Instant::now() + next_tick(SystemTime::now(), step);
                         }
                         state.lock().unwrap().history.set_retention(retention);
+                        let _ = wake.try_send(state.clone());
+                        continue;
+                    }
+                    Ok(Request::Power(config)) => {
+                        if service.is_some() {
+                            let path = crate::power::journal::root().join("control");
+                            let failed = crate::storage::save(&path, "config", &config).is_err();
+                            let mut data = state.lock().unwrap();
+                            data.power.error = failed;
+                            if !config.enabled {
+                                data.power.disconnect();
+                            }
+                            power_config = config;
+                            let _ = wake.try_send(state.clone());
+                            continue;
+                        }
+                        let mut data = state.lock().unwrap();
+                        if power_config.enabled && !config.enabled {
+                            data.power.flush(&dir);
+                        }
+                        if power_config.enabled != config.enabled
+                            || power_config.efficiency != config.efficiency
+                            || power_config.cpu_peak != config.cpu_peak
+                            || power_config.gpu_peak != config.gpu_peak
+                            || power_config.other != config.other
+                            || power_config.excluded != config.excluded
+                        {
+                            data.power.disconnect();
+                        }
+                        if power_config.enabled != config.enabled {
+                            power_sensor = config
+                                .enabled
+                                .then(|| crate::power::Sensor::new(&data.hardware));
+                        }
+                        power_config = config;
+                        let _ = wake.try_send(state.clone());
+                        continue;
+                    }
+                    Ok(Request::ResetPower) => {
+                        if service.is_some() {
+                            let path = crate::power::journal::root().join("control");
+                            let id = jiff::Timestamp::now().as_millisecond() as u64;
+                            state.lock().unwrap().power.error =
+                                crate::storage::save(&path, "reset", &id).is_err();
+                        } else {
+                            state.lock().unwrap().power.reset(&dir);
+                        }
                         let _ = wake.try_send(state.clone());
                         continue;
                     }
@@ -109,7 +182,22 @@ impl Worker {
                 deadline = started + next_tick(now, step);
                 let tick = tick(now);
                 let base = sampler.sample();
+                let events = crate::internet::etw::snapshot();
+                managed |= events.is_some();
+                let traffic = if managed {
+                    Ok(Vec::new())
+                } else {
+                    apps.sample()
+                };
+                let owners = if traffic.as_ref().is_ok_and(|v| !v.is_empty()) {
+                    crate::internet::connection_owners()
+                } else {
+                    None
+                };
                 let gpus = smallvec::SmallVec::from_slice(sampler.gpus());
+                let reading = power_sensor.as_ref().and_then(|sensor| {
+                    sensor.sample(sampler.hardware(), base, &gpus, &power_config)
+                });
                 let frame = Frame {
                     tick,
                     step,
@@ -126,14 +214,48 @@ impl Worker {
                     let hw = sampler.hardware();
                     data.hardware.ram_bytes = hw.ram_bytes;
                     data.hardware.network.clone_from(&hw.network);
+                    if let Some(snapshot) = events {
+                        let batch = data.internet.reader.update(snapshot);
+                        data.internet.add_events(batch);
+                        apps = Default::default();
+                    } else {
+                        data.internet.etw_loss = None;
+                    }
+                    data.internet
+                        .record(&sampler.network.deltas, traffic, owners, &dir);
                     data.latest = Some(frame.clone());
                     data.clocks = clocks;
                     data.processes = rows;
                     data.history.push(frame);
+                    if let Some(client) = service.as_mut() {
+                        if client.refresh(&mut data.power).is_err() {
+                            data.power.error = true;
+                        }
+                        if !power_config.enabled {
+                            data.power.disconnect();
+                        }
+                    } else {
+                        data.power.record(
+                            reading,
+                            now.duration_since(UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis() as i64,
+                            started,
+                            f64::from(step) * 0.5 + 0.75,
+                        );
+                        if power_config.enabled {
+                            data.power.checkpoint(&dir);
+                        }
+                    }
                 }
                 let _ = wake.try_send(state.clone());
             }
-            state.lock().unwrap().history.flush();
+            let mut data = state.lock().unwrap();
+            data.internet.save(&dir);
+            data.history.flush();
+            if service.is_none() && power_config.enabled {
+                data.power.flush(&dir);
+            }
         });
         (Self { control, handle }, events)
     }
@@ -211,6 +333,8 @@ mod tests {
         drop(state);
         drop(events);
         std::fs::remove_file(dir.join("history-v2.bin")).unwrap();
+        let _ = std::fs::remove_file(dir.join("power.json"));
+        let _ = std::fs::remove_file(dir.join("internet.json"));
         std::fs::remove_dir(dir).unwrap();
     }
     #[test]
@@ -273,6 +397,8 @@ mod tests {
         drop(history);
         std::fs::remove_file(dir.join("history-v2.bin")).unwrap();
         std::fs::remove_file(dir.join("settings.json")).unwrap();
+        let _ = std::fs::remove_file(dir.join("power.json"));
+        let _ = std::fs::remove_file(dir.join("internet.json"));
         std::fs::remove_dir(dir).unwrap();
     }
     #[test]
@@ -301,6 +427,8 @@ mod tests {
         drop(state);
         drop(events);
         std::fs::remove_file(dir.join("history-v2.bin")).unwrap();
+        let _ = std::fs::remove_file(dir.join("power.json"));
+        let _ = std::fs::remove_file(dir.join("internet.json"));
         std::fs::remove_dir(dir).unwrap();
         assert!(ticks.len() >= 6, "{ticks:?}");
         assert!(
@@ -355,6 +483,8 @@ mod tests {
         }
         drop(history);
         std::fs::remove_file(dir.join("history-v2.bin")).unwrap();
+        let _ = std::fs::remove_file(dir.join("power.json"));
+        let _ = std::fs::remove_file(dir.join("internet.json"));
         std::fs::remove_dir(dir).unwrap();
     }
 }

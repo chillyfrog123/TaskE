@@ -11,10 +11,29 @@ use gpui::{prelude::*, *};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Section {
+    #[default]
+    General,
+    Integration,
+    Power,
+    Internet,
+    Services,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Preferences {
     pub theme: Theme,
+    pub(crate) internet_tab_added: bool,
+    pub power: crate::power::Config,
+    pub hidden_panels: Vec<crate::power_view::Widget>,
+    pub internet_order: Vec<crate::power_view::Widget>,
+    pub hidden_adapters: Vec<String>,
+    pub rate_bits: bool,
+    pub app_limit: usize,
+    pub show_breakdown: bool,
+    pub power_order: Vec<crate::power_view::Widget>,
     pub top: bool,
     pub(crate) tabs: Vec<crate::Page>,
     pub exe_names: bool,
@@ -37,6 +56,15 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
+            internet_tab_added: true,
+            power: Default::default(),
+            hidden_panels: vec![],
+            internet_order: crate::power_view::Widget::INTERNET.to_vec(),
+            hidden_adapters: vec![],
+            rate_bits: false,
+            app_limit: 0,
+            show_breakdown: true,
+            power_order: crate::power_view::Widget::ALL.to_vec(),
             top: false,
             tabs: crate::TABS.to_vec(),
             exe_names: false,
@@ -57,7 +85,38 @@ impl Default for Preferences {
         }
     }
 }
+use crate::{Page, power_view::Widget};
 impl Preferences {
+    pub fn panel_order(&self, page: Page) -> &[Widget] {
+        if page == Page::Internet {
+            &self.internet_order
+        } else {
+            &self.power_order
+        }
+    }
+    pub fn panel_order_mut(&mut self, page: Page) -> &mut Vec<Widget> {
+        if page == Page::Internet {
+            &mut self.internet_order
+        } else {
+            &mut self.power_order
+        }
+    }
+    pub fn reset_panels(&mut self, page: Page) {
+        let defaults = if page == Page::Internet {
+            &Widget::INTERNET[..]
+        } else {
+            &Widget::ALL[..]
+        };
+        *self.panel_order_mut(page) = defaults.to_vec();
+        self.hidden_panels.retain(|w| !defaults.contains(w));
+    }
+    pub fn visible_count(&self, page: Page) -> usize {
+        self.panel_order(page)
+            .iter()
+            .filter(|w| !self.hidden_panels.contains(w))
+            .count()
+    }
+
     pub fn read(dir: &Path) -> Self {
         let mut prefs: Self = fs::read(dir.join("settings.json"))
             .ok()
@@ -74,6 +133,17 @@ impl Preferences {
                 }
                 if let Some(selected) = value.get_mut("selected") {
                     upgrade(selected);
+                }
+                if value.get("power").is_none() {
+                    if let Some(tabs) = value.get_mut("tabs").and_then(|v| v.as_array_mut()) {
+                        tabs.push(serde_json::json!("Power"));
+                    }
+                }
+                if value.get("internet_tab_added").is_none()
+                    && let Some(tabs) = value.get_mut("tabs").and_then(|v| v.as_array_mut())
+                    && !tabs.contains(&serde_json::json!("Internet"))
+                {
+                    tabs.push(serde_json::json!("Internet"));
                 }
                 serde_json::from_value(value).ok()
             })
@@ -112,6 +182,26 @@ impl Preferences {
         }
         if !prefs.order.contains(&prefs.selected) {
             prefs.selected = Metric::Cpu;
+        }
+        prefs.power.validate();
+        if prefs.power_order.len() != crate::power_view::Widget::ALL.len()
+            || crate::power_view::Widget::ALL
+                .iter()
+                .any(|widget| !prefs.power_order.contains(widget))
+        {
+            prefs.power_order = crate::power_view::Widget::ALL.to_vec();
+        }
+        if prefs.internet_order.len() != Widget::INTERNET.len()
+            || Widget::INTERNET
+                .iter()
+                .any(|w| !prefs.internet_order.contains(w))
+        {
+            prefs.internet_order = Widget::INTERNET.to_vec();
+        }
+        for page in [Page::Internet, Page::Power] {
+            if prefs.visible_count(page) == 0 {
+                prefs.reset_panels(page);
+            }
         }
         prefs.validate_widgets();
         prefs.custom = prefs
@@ -218,8 +308,11 @@ fn block(p: Palette) -> Div {
         .rounded(px(8.))
         .overflow_hidden()
 }
-fn switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
-    button(id, p)
+pub(crate) fn switch(id: impl Into<ElementId>, on: bool, p: Palette) -> Stateful<Div> {
+    row()
+        .id(id)
+        .flex_shrink_0()
+        .cursor_pointer()
         .w(px(40.))
         .h(px(21.))
         .px(px(4.))
@@ -322,7 +415,7 @@ impl TaskE {
     }
 
     pub fn settings_view(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let integration = self.integration;
+        let section = self.settings_section;
         let nav = col()
             .h_full()
             .w(px(164.))
@@ -332,36 +425,129 @@ impl TaskE {
             .border_r_1()
             .border_color(p.edge)
             .children(
-                [(false, "General", "sliders"), (true, "Integration", "plug")].map(
-                    |(value, title, glyph)| {
-                        let active = value == integration;
-                        button(title, p)
-                            .h(px(33.))
-                            .px(px(10.))
-                            .justify_start()
-                            .gap(px(10.))
-                            .when(active, |el| el.bg(p.active))
-                            .child(icon(glyph, 15., if active { p.text } else { p.muted }))
-                            .child(label(title, 13., if active { p.text } else { p.muted }))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.integration = value;
-                                app.recording = false;
-                                cx.notify();
-                            }))
-                    },
-                ),
+                [
+                    (Section::General, "General", "sliders"),
+                    (Section::Integration, "Integration", "plug"),
+                    (Section::Power, "Power", "bolt"),
+                    (Section::Internet, "Internet", "network"),
+                    (Section::Services, "Services", "services"),
+                ]
+                .map(|(value, title, glyph)| {
+                    let active = value == section;
+                    button(title, p)
+                        .h(px(33.))
+                        .px(px(10.))
+                        .justify_start()
+                        .gap(px(10.))
+                        .when(active, |el| el.bg(p.active))
+                        .child(icon(glyph, 15., if active { p.text } else { p.muted }))
+                        .child(label(title, 13., if active { p.text } else { p.muted }))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.settings_section = value;
+                            if value == Section::Services {
+                                app.refresh_monitors(cx);
+                            }
+                            app.cancel_power_edit();
+                            app.recording = false;
+                            cx.notify();
+                        }))
+                }),
             );
-        let heading = if integration {
-            "Integration"
-        } else {
-            "General"
+        let heading = match section {
+            Section::General => "General",
+            Section::Integration => "Integration",
+            Section::Power => "Power",
+            Section::Internet => "Internet",
+            Section::Services => "Services",
         };
         let content = col()
             .w_full()
             .max_w(px(852.))
             .gap(px(12.))
             .child(semibold(heading, 23., p.text).mb(px(10.)));
-        let content = if integration {
+        let content = if section == Section::Services {
+            content.child(self.monitor_settings(p, cx))
+        } else if section == Section::Power {
+            content.child(self.power_settings(p, cx))
+        } else if section == Section::Internet {
+            let mode = self
+                .dashboard
+                .state
+                .as_ref()
+                .and_then(|s| s.lock().ok())
+                .map(|s| s.internet.source())
+                .unwrap_or("Waiting");
+
+            content.child(
+                col()
+                    .bg(p.card)
+                    .rounded(px(8.))
+                    .child(setting(
+                        p,
+                        "network",
+                        "Network service",
+                        "The service saves app and adapter totals even when TaskE is closed.",
+                        semibold(mode, 13., p.accent),
+                    ))
+                    .child(setting(
+                        p,
+                        "network",
+                        "Rates in bits per second",
+                        "Show Mbps instead of bytes per second.",
+                        switch("bits", self.prefs.rate_bits, p).on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.prefs.rate_bits = !app.prefs.rate_bits;
+                                app.save(cx);
+                            },
+                        )),
+                    ))
+                    .child(setting(
+                        p,
+                        "network",
+                        "App breakdown",
+                        "Show adapter and unassigned totals under each app.",
+                        switch("breakdown", self.prefs.show_breakdown, p).on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.prefs.show_breakdown = !app.prefs.show_breakdown;
+                                app.save(cx);
+                            },
+                        )),
+                    ))
+                    .child(setting(
+                        p,
+                        "network",
+                        "Top apps",
+                        "Number of apps shown in the ranking.",
+                        segments(p).children(
+                            [(5, "5"), (10, "10"), (20, "20"), (0, "All")]
+                                .into_iter()
+                                .map(|(n, title)| {
+                                    segment(("limit", n), self.prefs.app_limit == n, p)
+                                        .child(title)
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.prefs.app_limit = n;
+                                            app.save(cx);
+                                        }))
+                                }),
+                        ),
+                    ))
+                    .child(setting(
+                        p,
+                        "network",
+                        "Hidden adapters",
+                        "Restore all adapter filters without changing history.",
+                        button("restore-adapters", p)
+                            .px(px(12.))
+                            .h(px(30.))
+                            .bg(p.pane)
+                            .child(format!("Restore ({})", self.prefs.hidden_adapters.len()))
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.prefs.hidden_adapters.clear();
+                                app.save(cx);
+                            })),
+                    )),
+            )
+        } else if section == Section::Integration {
             let custom = self.prefs.custom;
             let shortcut = if self.recording {
                 "Ctrl + Alt + …".into()

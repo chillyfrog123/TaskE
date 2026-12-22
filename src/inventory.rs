@@ -1,6 +1,9 @@
 //! Native Windows snapshots and user-initiated actions, run on background workers.
 mod actions;
-pub use actions::{ServiceAction, admin_main, control_service, set_startup};
+pub use actions::{
+    MonitorState, ServiceAction, admin_main, control_service, monitor_autostart, monitor_state,
+    set_startup,
+};
 
 use std::{
     ffi::OsString,

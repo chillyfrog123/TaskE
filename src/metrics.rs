@@ -49,7 +49,7 @@ pub struct Hardware {
 pub struct Sampler {
     hardware: Hardware,
     cpu: Option<CpuTimes>,
-    network: Network,
+    pub(crate) network: Network,
     counters: Counters,
 }
 
@@ -188,13 +188,16 @@ fn memory() -> (u64, f32) {
 }
 
 #[derive(Default)]
-struct Network {
+pub(crate) struct Network {
+    pub deltas: Vec<(String, String, u64, u64)>,
     at: Option<Instant>,
     previous: Vec<(u64, u64, u64)>,
+    displayed: usize,
 }
 
 impl Network {
     fn rates(&mut self, label: &mut String) -> (f32, f32) {
+        self.deltas.clear();
         let mut table = null_mut();
         if unsafe { GetIfTable2(&mut table) } != 0 {
             return (f32::NAN, f32::NAN);
@@ -225,7 +228,7 @@ impl Network {
         let physical =
             |row: &MIB_IF_ROW2| row.InterfaceAndOperStatusFlags._bitfield & HARDWARE != 0;
         let physical_only = active.clone().any(physical);
-        let interfaces = active.filter(|row| !physical_only || physical(row));
+        let interfaces = active.clone().filter(|row| !physical_only || physical(row));
         let dt = self
             .at
             .replace(now)
@@ -235,16 +238,39 @@ impl Network {
         let id = |row: &MIB_IF_ROW2| unsafe { row.InterfaceLuid.Value };
         let mut changed = false;
         let mut count = 0;
-        for row in interfaces.clone() {
+        self.deltas.clear();
+        for row in active.clone() {
+            let prev = self.previous.iter().find(|r| r.0 == id(row));
+            let (down, up) = prev.map_or((0, 0), |&(_, a, b)| {
+                (
+                    row.InOctets.saturating_sub(a),
+                    row.OutOctets.saturating_sub(b),
+                )
+            });
+            let g = row.InterfaceGuid;
+            self.deltas.push((
+                format!(
+                    "{:08x}{:04x}{:04x}{:02x?}",
+                    g.data1, g.data2, g.data3, g.data4
+                ),
+                wide(&row.Alias),
+                down,
+                up,
+            ));
+            if physical_only && !physical(row) {
+                continue;
+            }
             count += 1;
-            if let Some((_, last_rx, last_tx)) = self.previous.iter().find(|r| r.0 == id(row)) {
-                rx += row.InOctets.saturating_sub(*last_rx);
-                tx += row.OutOctets.saturating_sub(*last_tx);
+            if prev.is_some() {
+                rx += down;
+                tx += up;
             } else {
                 changed = true;
             }
         }
-        if changed || count != self.previous.len() {
+        self.deltas.push((String::new(), String::new(), rx, tx));
+        if changed || count != self.displayed {
+            self.displayed = count;
             *label = interfaces
                 .clone()
                 .map(|row| wide(&row.Alias))
@@ -253,7 +279,7 @@ impl Network {
         }
         self.previous.clear();
         self.previous
-            .extend(interfaces.map(|row| (id(row), row.InOctets, row.OutOctets)));
+            .extend(active.map(|row| (id(row), row.InOctets, row.OutOctets)));
         if dt <= 0.0 {
             return (f32::NAN, f32::NAN);
         }
@@ -493,6 +519,10 @@ mod tests {
             row(4, 1, 1_000_000, 1_000_000), // newly connected
         ];
         assert_eq!(network.update(&second, &mut label, t + tick), (100.0, 50.0));
+        assert_eq!(network.deltas.len(), 4);
+        assert_eq!(network.deltas[1].2, 200);
+        assert_eq!(network.deltas[2].2, 0);
+        assert_eq!(network.deltas[3].2, 200);
         let third = [row(1, 1, 10, 0), row(4, 1, 1_000_600, 1_000_200)];
         assert_eq!(
             network.update(&third, &mut label, t + tick * 2),

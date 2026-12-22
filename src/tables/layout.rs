@@ -291,6 +291,7 @@ impl Render for DragHeader {
 enum Choice {
     Field(Column),
     Widget(Metric),
+    Panel(crate::power_view::Widget),
     Reset,
 }
 impl TaskE {
@@ -317,7 +318,21 @@ impl TaskE {
         if matches!(choice, Choice::Reset) {
             self.tables.dismiss_menu();
         }
-        if page == Page::Monitor {
+        if matches!(page, Page::Internet | Page::Power) {
+            let prefs = &mut self.prefs;
+            match choice {
+                Choice::Reset => prefs.reset_panels(page),
+                Choice::Panel(w) if prefs.panel_order(page).contains(&w) => {
+                    if prefs.hidden_panels.contains(&w) {
+                        prefs.hidden_panels.retain(|v| *v != w);
+                    } else if prefs.visible_count(page) > 1 {
+                        prefs.hidden_panels.push(w);
+                    }
+                }
+                _ => return,
+            }
+            self.power.clear_hover();
+        } else if page == Page::Monitor {
             let prefs = &mut self.prefs;
             match choice {
                 Choice::Widget(m) => {
@@ -383,7 +398,19 @@ impl TaskE {
         cx: &Context<Self>,
     ) -> Anchored {
         let mut options = vec![];
-        if self.page == Page::Monitor {
+        if matches!(self.page, Page::Internet | Page::Power) {
+            let visible = self.prefs.visible_count(self.page);
+            for &w in self.prefs.panel_order(self.page) {
+                let shown = !self.prefs.hidden_panels.contains(&w);
+                options.push((
+                    Choice::Panel(w),
+                    w.title().into(),
+                    shown,
+                    !shown || visible > 1,
+                ));
+            }
+            options.push((Choice::Reset, "Reset widgets".into(), false, true));
+        } else if self.page == Page::Monitor {
             for &m in &self.prefs.order {
                 let shown = !self.prefs.hidden_widgets.contains(&m);
                 options.push((

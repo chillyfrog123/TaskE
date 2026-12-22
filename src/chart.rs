@@ -136,6 +136,13 @@ pub struct Series {
 }
 
 impl Series {
+    pub fn power(points: Vec<(f32, f32)>, scale: f32) -> Self {
+        Self {
+            points,
+            scale,
+            ..Default::default()
+        }
+    }
     // At long ranges keep chronological minima and maxima per horizontal bucket.
     // NaN separators prevent drawing across sleep, shutdown, or a failed counter.
     pub fn build(

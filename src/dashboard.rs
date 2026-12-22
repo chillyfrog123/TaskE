@@ -12,7 +12,7 @@ use std::{cell::Cell, rc::Rc};
 
 #[derive(Default)]
 pub struct Dashboard {
-    state: Option<Shared>,
+    pub(crate) state: Option<Shared>,
     cache_key: Option<(usize, usize, Metric, bool)>,
     series: Vec<Rc<Series>>,
     latest: Option<Frame>,
@@ -359,8 +359,8 @@ impl TaskE {
                     cx.notify();
                 }
             }))
-            .on_mouse_exit(cx.listener(move |app, _, _, cx| {
-                if app.dashboard.hover.is_some_and(|(m, _)| m == metric) {
+            .on_hover(cx.listener(move |app, hovered: &bool, _, cx| {
+                if !*hovered && app.dashboard.hover.is_some_and(|(m, _)| m == metric) {
                     app.dashboard.hover = None;
                     cx.notify();
                 }

@@ -139,6 +139,7 @@ impl AssetSource for Icons {
             "stop" => "M5 5h14v14H5z",
             "folder" => "M3 5h7l2 3h9v12H3z",
             "clock" => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",
+            "bolt" => "M13 2L4 14h7l-1 8 10-13h-7z",
             "power" => "M12 2v10 M6.2 5.3a9 9 0 1 0 11.6 0",
             "processes" => {
                 "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2zM3 9h18M7 6.5h.3m3.3 0h.3M7 13h3m-3 3h7"

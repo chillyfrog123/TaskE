@@ -13,13 +13,20 @@ A Windows x64 resource monitor built with Rust, GPUI and Direct3D 11. Run `dist\
 - **Tables** — In Edit mode, drag a header divider to resize columns. TaskE remembers widths separately for each tab. Double-click a divider to reset that table. In either mode, click a header to sort, then click again to reverse. Only the active column shows an arrow. A newly selected column points down for A–Z, highest resource usage first, or enabled and running entries first. Type to filter, press Esc to clear or F5 to refresh. Hover for details. TaskE verifies the target again before applying a change. Windows may ask for administrator approval for a service or machine-wide startup entry.
 - **Settings** — Choose Light or Dark and Left or Top tabs. Under General → Process groups, switch between App names and .exe names. In the top layout the cog sits beside the TaskE logo. With the sidebar, Settings stays at the bottom. In Edit mode, Reset restores the default widget layout. Select a graph update interval of 0.5, 1, 2 or 5 seconds.
 
-Select **Edit mode** above Settings in the sidebar or the pencil beside the gear in the top bar. This unlocks tab, widget and column layout controls. Drag tabs to reorder them. Right-click a movable tab to show or hide tabs or choose **Reset tabs**. One tab always stays visible. Select **Done editing** or the checkmark to lock the layout. TaskE saves changes automatically and starts on the first visible tab with editing off. Ctrl+1 through Ctrl+4 open tabs in visible order. Ctrl+, opens Settings.
+Select **Edit mode** above Settings in the sidebar or the pencil beside the gear in the top bar. This unlocks tab, widget and column layout controls. Drag tabs to reorder them. Right-click a movable tab to show or hide tabs or choose **Reset tabs**. One tab always stays visible. Select **Done editing** or the checkmark to lock the layout. TaskE saves changes automatically and starts on the first visible tab with editing off. Ctrl+1 through Ctrl+5 open tabs in visible order. Ctrl+, opens Settings.
+
+## Power and Internet
+
+- **Power** shows current and average draw, cost and energy by day, week, month and lifetime. Switch between W and kWh or click a component for its graph. Settings → Power controls the tariff, estimates, component exclusions, recording and history reset.
+- **Internet** shows received and sent bytes, live rates and top apps. Select a network adapter to narrow the ranking. Edit adapters hides filters without deleting their history. Settings → Internet controls units, app limits and breakdowns.
+- **Settings → Services** shows TaskE's two optional monitors. Each has Start, Stop, Restart and Start with Windows. Switching autostart off leaves a running service active and allows manual starts. See [setup and storage](../service/README.md).
+- In **Edit mode**, drag Power or Internet widgets to reorder them. Right-click a widget to hide, restore or reset widgets for that tab.
 
 ## Shortcuts
 
 In Settings → Integration, opt into Ctrl+Shift+Esc or select a custom Ctrl+Alt shortcut with a letter or digit. On keyboard layouts that use AltGr, pick a combination that leaves the characters you need available.
 
-Enabling a shortcut starts a small session helper using the same executable. Pressing the shortcut brings the existing window forward, restoring it if minimized. When no monitor is open, it launches one. Closing the monitor stops sampling and leaves that helper available. Disabling both shortcuts closes the helper. Sign-out ends it as well. After signing in again, launch TaskE once to restore the saved shortcuts. Keep the executable in place while the helper is active.
+Enabling a shortcut starts a small session helper using the same executable. Pressing the shortcut brings the existing window forward, restoring it if minimized. When no monitor is open, it launches one. Closing the window stops the dashboard sampler. The shortcut helper and installed monitoring services can keep running. Disabling both shortcuts closes the helper. Sign-out ends it as well. After signing in again, launch TaskE once to restore the saved shortcuts. Keep the executable in place while the helper is active.
 
 The helper uses Windows hotkey registration. If Ctrl+Shift+Esc is already reserved, it uses an Escape-specific keyboard hook for that chord. No keystrokes are stored. No sign-in entry or system Task Manager replacement is installed. Other ways of opening Windows Task Manager remain available.
 
@@ -27,7 +34,7 @@ The helper uses Windows hotkey registration. If Ctrl+Shift+Esc is already reserv
 
 **Settings → General → History** has independent switches for usage (CPU, GPU, disk, network) and memory (RAM and GPU memory). Both default to on. Switching one off clears that group from disk while keeping the charts available in this session. Switching it back on records new samples only. With both off, the history file contains only a header. **Open folder** opens the local TaskE data directory.
 
-Preferences and history live under `%LOCALAPPDATA%\TaskE` in `settings.json` and `history-v2.bin`. The app imports recent CPU, RAM, disk and network readings from `history-v1.bin` during migration. The old combined GPU readings cannot be attributed to individual GPUs. The legacy file remains available until either history switch is turned off. Graph history excludes startup commands and service details.
+Preferences and resource monitor history live under `%LOCALAPPDATA%\TaskE` in `settings.json` and `history-v2.bin`. The app imports recent CPU, RAM, disk and network readings from `history-v1.bin` during migration. The old combined GPU readings cannot be attributed to individual GPUs. The legacy file remains available until either history switch is turned off. Graph history excludes startup commands and service details.
 
 ## Data and performance
 

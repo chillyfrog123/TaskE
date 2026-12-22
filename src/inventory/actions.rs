@@ -293,6 +293,10 @@ fn valid_service(name: &str) -> bool {
 }
 
 fn open_service(name: &str, action: ServiceAction) -> WinResult<Manager> {
+    open_with_access(name, action.access())
+}
+
+fn open_with_access(name: &str, access: u32) -> WinResult<Manager> {
     if !valid_service(name) {
         return Err(ERROR_INVALID_PARAMETER);
     }
@@ -303,7 +307,7 @@ fn open_service(name: &str, action: ServiceAction) -> WinResult<Manager> {
     let manager = Manager(manager);
     // Acquire every necessary right before stopping anything on a restart.
     let name = wide(name);
-    let handle = unsafe { OpenServiceW(manager.0, name.as_ptr(), action.access()) };
+    let handle = unsafe { OpenServiceW(manager.0, name.as_ptr(), access) };
     if handle.is_null() {
         return Err(unsafe { GetLastError() });
     }
@@ -354,18 +358,70 @@ fn wait_for(service: &Manager, desired: u32) -> WinResult<()> {
     }
 }
 
+fn start_type(service: &Manager) -> WinResult<u32> {
+    let mut buf = vec![
+        QUERY_SERVICE_CONFIGW::default();
+        8192usize.div_ceil(size_of::<QUERY_SERVICE_CONFIGW>())
+    ];
+    let mut needed = 0;
+    check_bool(unsafe { QueryServiceConfigW(service.0, buf.as_mut_ptr(), 8192, &mut needed) })?;
+    Ok(buf[0].dwStartType)
+}
+
+fn set_monitor_mode(name: &str, automatic: bool, allow_prompt: bool) -> WinResult<()> {
+    if !matches!(name, "TaskEPower" | "TaskENetwork") {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let service = match open_with_access(name, SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG) {
+        Err(ERROR_ACCESS_DENIED) if allow_prompt => {
+            return elevate(
+                if automatic {
+                    "monitor-auto"
+                } else {
+                    "monitor-manual"
+                },
+                name,
+            );
+        }
+        result => result?,
+    };
+    let mode = if automatic {
+        SERVICE_AUTO_START
+    } else {
+        SERVICE_DEMAND_START
+    };
+    if start_type(&service)? != mode {
+        check_bool(unsafe {
+            ChangeServiceConfigW(
+                service.0,
+                SERVICE_NO_CHANGE,
+                mode,
+                SERVICE_NO_CHANGE,
+                null(),
+                null(),
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                null(),
+            )
+        })?;
+        if start_type(&service)? != mode {
+            return Err(ERROR_RETRY);
+        }
+    }
+    Ok(())
+}
+pub fn monitor_autostart(name: &str, automatic: bool) -> Result<(), String> {
+    set_monitor_mode(name, automatic, true).map_err(message)
+}
+
 fn execute(service: Manager, action: ServiceAction) -> WinResult<()> {
     validate(&status(&service)?, action)?;
     if action == ServiceAction::Restart {
         // A disabled service may still be running. Do not stop one we already
         // know Windows cannot start again. QueryServiceConfigW is capped at 8 KiB.
-        let mut buf = vec![
-            QUERY_SERVICE_CONFIGW::default();
-            8192usize.div_ceil(size_of::<QUERY_SERVICE_CONFIGW>())
-        ];
-        let mut needed = 0;
-        check_bool(unsafe { QueryServiceConfigW(service.0, buf.as_mut_ptr(), 8192, &mut needed) })?;
-        if buf[0].dwStartType == SERVICE_DISABLED {
+        if start_type(&service)? == SERVICE_DISABLED {
             return Err(ERROR_SERVICE_DISABLED);
         }
     }
@@ -379,6 +435,39 @@ fn execute(service: Manager, action: ServiceAction) -> WinResult<()> {
         wait_for(&service, SERVICE_RUNNING)?;
     }
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorState {
+    pub label: &'static str,
+    pub running: bool,
+    pub can_stop: bool,
+    pub stopped: bool,
+    pub automatic: Option<bool>,
+}
+impl MonitorState {
+    pub fn allows(&self, action: ServiceAction) -> bool {
+        match action {
+            ServiceAction::Start => self.stopped,
+            ServiceAction::Stop | ServiceAction::Restart => self.running && self.can_stop,
+        }
+    }
+}
+pub fn monitor_state(name: &str) -> Result<MonitorState, String> {
+    match open_with_access(name, SERVICE_QUERY_STATUS).and_then(|handle| status(&handle)) {
+        Ok(s) => Ok(MonitorState {
+            automatic: open_with_access(name, SERVICE_QUERY_CONFIG)
+                .and_then(|h| start_type(&h))
+                .ok()
+                .map(|mode| mode == SERVICE_AUTO_START),
+            label: service_status(s.dwCurrentState),
+            running: s.dwCurrentState == SERVICE_RUNNING,
+            stopped: s.dwCurrentState == SERVICE_STOPPED,
+            can_stop: s.dwControlsAccepted & SERVICE_ACCEPT_STOP != 0,
+        }),
+        Err(ERROR_SERVICE_DOES_NOT_EXIST) => Err("Not installed".into()),
+        Err(code) => Err(message(code)),
+    }
 }
 
 pub fn control_service(name: &str, action: ServiceAction) -> Result<(), String> {
@@ -431,6 +520,9 @@ fn elevate(operation: &str, target: &str) -> WinResult<()> {
 
 fn elevated_action(operation: &str, target: &str) -> WinResult<()> {
     let action = match operation {
+        "monitor-auto" | "monitor-manual" => {
+            return set_monitor_mode(target, operation == "monitor-auto", false);
+        }
         "start" => ServiceAction::Start,
         "stop" => ServiceAction::Stop,
         "restart" => ServiceAction::Restart,
@@ -544,6 +636,12 @@ mod tests {
 
     #[test]
     fn validates_service_names_and_minimal_rights() {
+        for op in ["monitor-auto", "monitor-manual"] {
+            assert_eq!(
+                elevated_action(op, "OtherService"),
+                Err(ERROR_INVALID_PARAMETER)
+            );
+        }
         assert!(valid_service("Example service_12abc"));
         for bad in ["", "  ", "a\0b", "abc\" x", "a\\b", "x/y", "line\nbreak"] {
             assert!(!valid_service(bad));

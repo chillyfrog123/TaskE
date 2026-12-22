@@ -2,69 +2,52 @@
 
 # TaskE
 
-**Your PC, at a glance.**
-
-A customizable Windows task manager and resource monitor built in Rust.
+A native Windows task manager with resource, power and network history.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows)
-![Rust](https://img.shields.io/badge/Rust-native-000000?style=flat-square&logo=rust)
-![Version](https://img.shields.io/badge/release-v0.5.0-FF963C?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-GPUI-000000?style=flat-square&logo=rust)
+![Version](https://img.shields.io/badge/release-v0.6.0-FF963C?style=flat-square)
 
-[**Download TaskE**](https://github.com/chillyfrog123/TaskE/releases/latest) · [User guide](docs/usage.md) · [Build from source](#build-from-source)
+[**Download TaskE**](https://github.com/chillyfrog123/TaskE/releases/latest) · [User guide](docs/usage.md) · [Background services](service/README.md)
 
 </div>
 
-![TaskE resource monitor, featuring CPU, dual GPUs, RAM, disk and network](docs/screenshots/dashboard.png)
+![TaskE resource monitor](docs/screenshots/dashboard.png)
 
-## See what your system is doing
+## Features
 
-TaskE brings system monitoring, process management, services and startup apps together in a native desktop interface.
-
-| Resource monitor | Processes |
+| Tab | What you can do |
 | --- | --- |
-| Live CPU, RAM, disk and network activity, with separate GPU and memory graphs for each adapter. | App icons, expandable process groups, per-process resource usage, filtering and detailed inspection. |
-| ![Detailed CPU chart](docs/screenshots/cpu.png) | ![Expandable process groups](docs/screenshots/processes.png) |
+| Resource monitor | Explore CPU, RAM, disk, network, GPU and VRAM charts, clock speeds and up to 12 hours of history. Adjust sampling and retention. |
+| Processes | Search by app or PID, expand groups, inspect resource use and command lines, open file locations and end tasks or groups. |
+| Power | Track watts, kWh and estimated costs over 30 days. Choose components, tariff, currency and power supply efficiency. |
+| Internet | Compare uploads, downloads and top apps by adapter. Hide adapters, change rate units and filter rankings. |
+| Services | Inspect Windows services and start, stop or restart them. |
+| Autostart | Review launch commands and enable or disable supported startup apps. |
+| Settings | Choose themes, navigation and process names. Set Ctrl+Shift+Esc or a custom shortcut. Manage each background service independently. |
 
-### Make it yours
+**Edit mode** lets you move or hide tabs and widgets, resize and reorder columns, and reset layouts. TaskE remembers your changes.
 
-Change themes, move tabs to the top or side, reorder widgets and customize table columns. TaskE saves your layout automatically.
+| Power | Internet |
+| --- | --- |
+| ![Component power and energy costs](docs/screenshots/power.png) | ![Adapter filters and top apps](docs/screenshots/internet.png) |
 
-![Light theme with top navigation and detailed GPU and VRAM charts](docs/screenshots/light.png)
+Screenshots use sample data. Power readings combine available sensors and estimates. Network totals include LAN traffic. Unmatched app traffic appears as **Unassigned**.
 
-## Highlights
+## Getting started
 
-- **Live hardware monitoring** — configurable sampling, interactive charts, clock speeds and up to 12 hours of history.
-- **Process management** — app or executable names, combined resource usage, expandable groups, process details and termination.
-- **Services** — view service status and start, stop or restart supported services.
-- **Autostart** — inspect and manage supported Windows startup entries.
-- **Custom layouts** — rearrange tabs, widgets and table columns, choose light or dark mode.
-- **Keyboard shortcuts** — optional Ctrl+Shift+Esc integration and custom Ctrl+Alt shortcuts.
-- **Native Windows experience** — Rust, GPUI, Direct3D 11 and Windows performance counters.
+Extract the [Windows x64 release](https://github.com/chillyfrog123/TaskE/releases/latest) and run **TaskE.exe**. The app uses the Microsoft Visual C++ x64 runtime.
 
-The screenshots use synthetic monitoring and process data from TaskE's UI tests.
-
-## Download
-
-Get [TaskE.exe from the latest release](https://github.com/chillyfrog123/TaskE/releases/latest) and run it on Windows x64. The build uses the Microsoft Visual C++ x64 runtime. Some management actions may require administrator approval.
+For **24/7 history**, close TaskE and [install either or both optional services](service/README.md). Power Monitor saves energy and charts. Network Monitor uses ETW to track TCP and UDP by app and adapter. Under **Settings → Services**, check status, start, stop, restart or toggle **Start with Windows** for each service. Windows may request administrator approval.
 
 ## Build from source
 
-Install the stable MSVC Rust toolchain, Visual Studio C++ Build Tools, and a Windows SDK containing fxc.exe.
+Use stable MSVC Rust, Visual Studio 2022 C++ Build Tools and a Windows SDK with fxc.exe.
 
 ```powershell
-cargo +stable-x86_64-pc-windows-msvc build --locked --profile dist
+cargo +stable-x86_64-pc-windows-msvc build --locked --release
+cargo +stable-x86_64-pc-windows-msvc test --locked --release --bin TaskE
+.\service\build.cmd
 ```
 
-The executable is available at `target\dist\TaskE.exe`.
-
-Run the release tests with:
-
-```powershell
-cargo +stable-x86_64-pc-windows-msvc test --locked --release
-```
-
-See the [user guide](docs/usage.md) for all controls, data sources, history behavior and additional verification commands.
-
----
-
-<div align="center">Built with Rust and GPUI.</div>
+Cargo places TaskE and TaskEPower in `target\release`. The C++ build places TaskENetwork in `dist`.

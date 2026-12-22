@@ -41,8 +41,48 @@ fn data(dir: &std::path::Path) -> monitor::Shared {
         });
     }
     let latest = history.samples().back().cloned();
+    let mut power = crate::power::History::default();
+    let clock = Instant::now();
+    for i in 0..60 {
+        let watts = 125. + (i as f64 * 0.2).sin() * 30.;
+        let reading = crate::power::Reading {
+            watts,
+            parts: vec![
+                crate::power::Component {
+                    name: "CPU package".into(),
+                    watts: 35.,
+                    measured: false,
+                    average_watts: None,
+                },
+                crate::power::Component {
+                    name: "NVIDIA GeForce RTX 5070 Ti".into(),
+                    watts: watts - 65.,
+                    measured: true,
+                    average_watts: None,
+                },
+                crate::power::Component {
+                    name: "Other components & losses".into(),
+                    watts: 30.,
+                    measured: false,
+                    average_watts: None,
+                },
+            ],
+        };
+        power.record(
+            Some(reading),
+            now * 1000 - (59 - i) * 1000,
+            clock + Duration::from_secs(i as u64),
+            2.,
+        );
+    }
     Arc::new(Mutex::new(monitor::State {
+        internet: {
+            let mut traffic=crate::internet::History::open(dir);
+            traffic.record(&[("a".into(),"Wi-Fi".into(),250000,20000),("b".into(),"Ethernet".into(),0,0),("".into(),"".into(),250000,20000)],Ok(vec![(1,"Browser.exe".into(),150000)]),None,dir);
+            traffic
+        },
         history,
+        power,
         latest,
         processes: None,
         clocks: Clocks {
@@ -253,6 +293,7 @@ fn render_and_interact() {
         },move |window,cx|{
             let view=cx.new(|cx|{
             let mut app=TaskE::new(dir,control,events,window,cx);
+            app.power.state=Some(state.clone());
             app.dashboard.receive(state);
             app
             });
@@ -274,7 +315,67 @@ fn render_and_interact() {
                     ).to_image().save(out.join(format!("{name}.png"))).unwrap();
                 }).unwrap();
             };
+            view.update(cx,|v,cx|v.navigate(Page::Internet,cx));
+            act(cx,"internet",None);
+            act(cx,"internet-adapters",Some(((1150.,80.),None)));
+            assert!(view.read_with(cx,|v,_|v.editing_adapters));
+            act(cx,"internet-hide",Some(((340.,80.),None)));
+            assert!(view.read_with(cx,|v,_|v.prefs.hidden_adapters.len()==1));
+            act(cx,"internet-show",Some(((340.,80.),None)));
+            act(cx,"internet-done",Some(((1150.,80.),None)));
+            view.update(cx,|v,cx|{v.editing=true;cx.notify();});
+            act(cx,"internet-reorder",Some(((400.,120.),Some((760.,120.)))));
+            assert!(view.read_with(cx,|v,_|v.prefs.internet_order[1]==power_view::Widget::Received));
+            act(cx,"internet-picker",Some(((-400.,120.),None)));
+            assert!(view.read_with(cx,|v,_|v.tables.menu_open()));
+            act(cx,"internet-hidden",Some(((463.,139.),None)));
+            assert!(view.read_with(cx,|v,_|v.prefs.visible_count(Page::Internet)==4));
+            view.update(cx,|v,cx|{v.editing=false;v.navigate(Page::Settings,cx);v.settings_section=settings::Section::Internet;cx.notify();});
+            act(cx,"internet-settings",None);
+            act(cx,"service-settings-open",Some(((264.,217.),None)));
+            assert!(view.read_with(cx,|v,_|v.settings_section==settings::Section::Services));
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            act(cx,"service-settings",None);
+            view.update(cx,|v,cx|{v.settings_section=settings::Section::General;v.navigate(Page::Monitor,cx);});
+            act(cx,"power",Some(((95.,221.),None)));
+            assert!(view.read_with(cx,|v,_|v.page==Page::Power));
+            for (i,x) in [920.,960.,1000.,1040.,1074.,1108.,1145.].into_iter().enumerate(){
+                act(cx,"power-range",Some(((x,297.),None)));
+                assert!(view.read_with(cx,|v,_|v.power.range==i));
+            }
+            act(cx,"power-range",Some(((960.,297.),None)));
+            assert!(view.read_with(cx,|v,_|v.power.range==1));
+            act(cx,"power-energy",Some(((1140.,256.),None)));
+            assert!(view.read_with(cx,|v,_|v.power.energy));
+            act(cx,"power-component",Some(((500.,605.),None)));
+            assert!(view.read_with(cx,|v,_|v.power.component.is_some()));
+            act(cx,"power-deselect",Some(((500.,605.),None)));
+            assert!(view.read_with(cx,|v,_|v.power.component.is_none()));
+            act(cx,"power-select-second",Some(((500.,658.),None)));
+            assert!(view.read_with(cx,|v,_|v.power.component.is_some()));
+            act(cx,"power-show-all",Some(((1025.,255.),None)));
+            assert!(view.read_with(cx,|v,_|v.power.component.is_none()));
+            cx.update_window(handle.into(),|_,win,cx|{win.simulate_mouse_move(point(px(600.),px(400.)),cx);draw(win,cx);}).unwrap();
+            assert!(view.read_with(cx,|v,_|v.power.hover.is_some()));
+            cx.update_window(handle.into(),|_,win,cx|{win.simulate_mouse_move(point(px(600.),px(100.)),cx);draw(win,cx);}).unwrap();
+            assert!(view.read_with(cx,|v,_|v.power.hover.is_none()));
+            act(cx,"power-edit",Some(((85.,735.),None)));
+            assert!(view.read_with(cx,|v,_|v.editing));
+            act(cx,"power-reorder",Some(((400.,150.),Some((760.,150.)))));
+            assert!(view.read_with(cx,|v,_|v.prefs.power_order[2]==power_view::Widget::Current && Preferences::read(&v.dir).power_order==v.prefs.power_order));
+            cx.background_executor().timer(Duration::from_millis(270)).await;
+            act(cx,"power-reorder-chart",Some(((600.,360.),Some((1130.,700.)))));
+            assert!(view.read_with(cx,|v,_|v.prefs.power_order.last()==Some(&power_view::Widget::Chart)));
+            cx.background_executor().timer(Duration::from_millis(270)).await;
+            act(cx,"power-reorder-components",Some(((500.,300.),Some((1100.,300.)))));
+            assert!(view.read_with(cx,|v,_|v.prefs.power_order[5]==power_view::Widget::Components && Preferences::read(&v.dir).power_order==v.prefs.power_order));
+            act(cx,"power-done",Some(((85.,735.),None)));
+            act(cx,"monitor-return",Some(((95.,69.),None)));
             act(cx,"dashboard",None);
+            cx.update_window(handle.into(),|_,win,cx|{win.simulate_mouse_move(point(px(650.),px(200.)),cx);draw(win,cx);}).unwrap();
+            assert!(view.read_with(cx,|v,_|v.dashboard.hover.is_some()));
+            cx.update_window(handle.into(),|_,win,cx|{win.simulate_mouse_move(point(px(600.),px(85.)),cx);draw(win,cx);}).unwrap();
+            assert!(view.read_with(cx,|v,_|v.dashboard.hover.is_none()));
             act(cx,"locked-tabs",Some(((-80.,70.),None)));
             assert!(view.read_with(cx,|v,_|v.tab_menu.is_none()&&!v.editing));
             act(cx,"edit-tabs",Some(((85.,735.),None)));
@@ -285,8 +386,8 @@ fn render_and_interact() {
             act(cx,"hide-current",Some(((160.,165.),None)));
             assert!(view.read_with(cx,|v,_|v.page==Page::Processes && !Preferences::read(&v.dir).tabs.contains(&Page::Monitor)));
             act(cx,"restore-tab",Some(((160.,165.),None)));
-            assert!(view.read_with(cx,|v,_|v.prefs.tabs.last()==Some(&Page::Monitor) && v.prefs.tabs.len()==4));
-            act(cx,"reset-tabs",Some(((160.,295.),None)));
+            assert!(view.read_with(cx,|v,_|v.prefs.tabs.last()==Some(&Page::Monitor) && v.prefs.tabs.len()==TABS.len()));
+            act(cx,"reset-tabs",Some(((160.,353.),None)));
             act(cx,"lock-tabs",Some(((85.,735.),None)));
             cx.background_executor().timer(Duration::from_millis(270)).await;
             act(cx,"monitor-restored",Some(((85.,69.),None)));
@@ -414,13 +515,25 @@ fn render_and_interact() {
             act(cx,"done-customizing",Some(((85.,735.),None)));
             act(cx,"settings",Some(((90.,773.),None)));
             let settings=view.read_with(cx,|v,_|v.page==Page::Settings);
+            act(cx,"power-settings",Some(((266.,145.),None)));
+            assert!(view.read_with(cx,|v,_|v.settings_section==settings::Section::Power));
+            act(cx,"power-tariff",Some(((1100.,229.),None)));
+            cx.update_window(handle.into(),|_,win,cx|{
+                for key in ["1", ".", "7", "5", "enter"] {
+                    let _=win.dispatch_event(PlatformInput::KeyDown(KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:true}),cx);
+                    draw(win,cx);
+                }
+            }).unwrap();
+            assert!(view.read_with(cx,|v,_|v.prefs.power.price==1.75 && Preferences::read(&v.dir).power.price==1.75));
+            act(cx,"power-tariff-saved",None);
+            act(cx,"general-return",Some(((269.,70.),None)));
             act(cx,"exe-names",Some(((1117.,318.),None)));
             let exe=view.read_with(cx,|v,_|v.prefs.exe_names && v.tables.first_group_name()==Some("Taskmgr.exe") && Preferences::read(&v.dir).exe_names);
             act(cx,"app-names",Some(((1018.,318.),None)));
             let names=exe && view.read_with(cx,|v,_|!v.prefs.exe_names && v.tables.first_group_name()!=Some("Taskmgr.exe"));
             eprintln!("friendly={friendly} confirm={confirm} cancel={cancel} individual={child} exe={exe} names={names}");
             act(cx,"integration",Some(((266.,108.),None)));
-            let integration=view.read_with(cx,|v,_|v.integration);
+            let integration=view.read_with(cx,|v,_|v.settings_section==settings::Section::Integration);
             act(cx,"general",Some(((269.,70.),None)));
             act(cx,"speed",Some(((994.,422.),None)));
             act(cx,"history",Some(((1121.,633.),None)));
@@ -438,7 +551,7 @@ fn render_and_interact() {
             assert!(view.read_with(cx,|v,_|v.editing && v.prefs.tabs[1]==Page::Monitor));
             cx.background_executor().timer(Duration::from_millis(270)).await;
             act(cx,"top-picker",Some(((-225.,23.),None)));
-            act(cx,"top-reset",Some(((294.,172.),None)));
+            act(cx,"top-reset",Some(((294.,232.),None)));
             act(cx,"top-done",Some(((150.,23.),None)));
             assert!(view.read_with(cx,|v,_|!v.editing && v.prefs.tabs==TABS));
             cx.background_executor().timer(Duration::from_millis(270)).await;
