@@ -6,7 +6,7 @@ A native Windows task manager with resource, power and network history.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows)
 ![Rust](https://img.shields.io/badge/Rust-GPUI-000000?style=flat-square&logo=rust)
-![Version](https://img.shields.io/badge/release-v0.6.1-FF963C?style=flat-square)
+![Version](https://img.shields.io/badge/release-v0.6.2-FF963C?style=flat-square)
 
 [**Download TaskE**](https://github.com/chillyfrog123/TaskE/releases/latest) · [User guide](docs/usage.md) · [Background services](service/README.md)
 

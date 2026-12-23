@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     chart::Metric,
-    clocks::Clocks,
+    clocks::{Clocks, MemoryInfo},
     metrics::{Adapter, GpuSample, Hardware, Sample},
     processes::{Process, Usage},
 };
@@ -85,10 +85,13 @@ fn data(dir: &std::path::Path) -> monitor::Shared {
         power,
         latest,
         processes: None,
+        memory: MemoryInfo {
+            layout: "2×16 GB".into(),
+            kind: "DDR5",
+            speed: Some(5600),
+        },
         clocks: Clocks {
             cpu_mhz: 3860.,
-            ram_mt: 5600.,
-            ddr_mhz: Some(2800.),
             gpus: vec![(300., f32::NAN), (2137., 14001.)],
         },
         hardware: Hardware {
@@ -108,7 +111,7 @@ fn data(dir: &std::path::Path) -> monitor::Shared {
                     ..Default::default()
                 },
             ],
-            disk: "NVMe SSD".into(),
+            disk: "KINGSTON SFYRD2000G".into(),
             network: "Ethernet".into(),
             ram_bytes: 34_039_293_440,
         },

@@ -1,12 +1,18 @@
 //! Native clocks sampled on the monitor worker. Keep the query and adapter
-//! handles open, and parse the configured DIMM speed only at startup.
+//! handles open, and read the DIMM configuration only at startup.
 use crate::metrics::Adapter;
 use std::ptr::{null, null_mut};
 use windows_sys::{
     Wdk::Graphics::Direct3D::*,
     Win32::{
         Foundation::LUID,
-        System::{Performance::*, Power::*, SystemInformation::*, Threading::*},
+        System::{
+            Performance::*,
+            Power::*,
+            Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW},
+            SystemInformation::*,
+            Threading::*,
+        },
     },
     core::w,
 };
@@ -14,8 +20,6 @@ use windows_sys::{
 #[derive(Clone, Debug)]
 pub struct Clocks {
     pub cpu_mhz: f32,
-    pub ram_mt: f32,
-    pub ddr_mhz: Option<f32>,
     /// (3D engine MHz, VRAM MHz), matching Hardware::adapters by index.
     pub gpus: Vec<(f32, f32)>,
 }
@@ -24,8 +28,6 @@ impl Default for Clocks {
     fn default() -> Self {
         Self {
             cpu_mhz: f32::NAN,
-            ram_mt: f32::NAN,
-            ddr_mhz: None,
             gpus: Vec::new(),
         }
     }
@@ -33,18 +35,13 @@ impl Default for Clocks {
 
 pub struct ClockSampler {
     cpu: Cpu,
-    ram_mt: f32,
-    ddr_mhz: Option<f32>,
     gpus: Vec<Option<Gpu>>,
 }
 
 impl ClockSampler {
     pub fn new(adapters: &[Adapter]) -> Self {
-        let (ram_mt, ddr_mhz) = ram_speed();
         Self {
             cpu: Cpu::new(),
-            ram_mt,
-            ddr_mhz,
             gpus: adapters.iter().map(Gpu::open).collect(),
         }
     }
@@ -52,8 +49,6 @@ impl ClockSampler {
     pub fn sample(&mut self) -> Clocks {
         Clocks {
             cpu_mhz: self.cpu.sample(),
-            ram_mt: self.ram_mt,
-            ddr_mhz: self.ddr_mhz,
             gpus: self
                 .gpus
                 .iter()
@@ -160,24 +155,90 @@ impl Drop for Cpu {
     }
 }
 
-fn ram_speed() -> (f32, Option<f32>) {
-    let len = unsafe { GetSystemFirmwareTable(RSMB, 0, null_mut(), 0) };
-    if len <= 8 {
-        return (f32::NAN, None);
-    }
-    let mut raw = vec![0; len as usize];
-    let read = unsafe { GetSystemFirmwareTable(RSMB, 0, raw.as_mut_ptr(), len) };
-    // The Windows RawSMBIOSData header occupies the first eight bytes.
-    raw.get(8..read as usize)
-        .and_then(configured_speed)
-        .map_or((f32::NAN, None), |(speed, ddr)| {
-            (speed as f32, ddr.then_some(speed as f32 / 2.))
-        })
+#[derive(Clone, Debug, Default)]
+pub struct MemoryInfo {
+    pub layout: String,
+    pub kind: &'static str,
+    pub speed: Option<u32>,
 }
 
-fn configured_speed(mut table: &[u8]) -> Option<(u32, bool)> {
-    let mut lowest = None;
-    let mut ddr = true;
+impl MemoryInfo {
+    pub fn mt(&self) -> f32 {
+        self.speed.map_or(f32::NAN, |rate| rate as f32)
+    }
+
+    pub fn ddr_mhz(&self) -> Option<f32> {
+        self.speed
+            .filter(|_| self.kind.starts_with("DDR"))
+            .map(|rate| rate as f32 / 2.)
+    }
+}
+
+pub fn memory_info() -> MemoryInfo {
+    // Windows also caches the raw table at boot. Some environments
+    // allow reading that copy but deny direct firmware queries.
+    let firmware = |buf, len| unsafe { GetSystemFirmwareTable(RSMB, 0, buf, len) };
+    let cached = |buf: *mut u8, mut len| unsafe {
+        let status = RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SYSTEM\CurrentControlSet\Services\mssmbios\Data"),
+            w!("SMBiosData"),
+            RRF_RT_REG_BINARY,
+            null_mut(),
+            buf.cast(),
+            &mut len,
+        );
+        if status == 0 { len } else { 0 }
+    };
+    read_memory_table(firmware)
+        .or_else(|| read_memory_table(cached))
+        .unwrap_or_default()
+}
+
+fn read_memory_table(read: impl Fn(*mut u8, u32) -> u32) -> Option<MemoryInfo> {
+    let len = read(null_mut(), 0);
+    if len <= 8 {
+        return None;
+    }
+    let mut raw = vec![0; len as usize];
+    let actual = read(raw.as_mut_ptr(), len);
+    // The Windows RawSMBIOSData header occupies the first eight bytes.
+    raw.get(8..actual as usize).map(parse_memory)
+}
+
+fn memory_kind(code: u8) -> &'static str {
+    match code {
+        0x12 => "DDR",
+        0x13 => "DDR2",
+        0x18 => "DDR3",
+        0x1a => "DDR4",
+        0x1b => "LPDDR",
+        0x1c => "LPDDR2",
+        0x1d => "LPDDR3",
+        0x1e => "LPDDR4",
+        0x22 => "DDR5",
+        0x23 => "LPDDR5",
+        _ => "",
+    }
+}
+
+// Type 17 sizes are in MiB unless bit 15 selects KiB or the value
+// points to the 32-bit Extended Size field. Never guess a missing size.
+fn module_mb(device: &[u8], size: u16) -> Option<u32> {
+    let mb = match size {
+        0xffff => return None,
+        0x7fff => u32::from_le_bytes(device.get(0x1c..0x20)?.try_into().ok()?) & 0x7fff_ffff,
+        n if n & 0x8000 != 0 => u32::from(n & 0x7fff) / 1024,
+        n => u32::from(n),
+    };
+    (mb > 0).then_some(mb)
+}
+
+fn parse_memory(mut table: &[u8]) -> MemoryInfo {
+    let mut info = MemoryInfo::default();
+    let mut sizes = std::collections::BTreeMap::new();
+    let mut complete = true;
+    let mut kind = None;
     while table.len() >= 4 && table[0] != 127 {
         let len = table[1] as usize;
         if len < 4 || len > table.len() {
@@ -185,19 +246,33 @@ fn configured_speed(mut table: &[u8]) -> Option<(u32, bool)> {
         }
         // SMBIOS Type 17, Memory Device. Ignore empty slots and the
         // separate rated speed field, which may exceed the active rate.
-        if table[0] == 17 && len >= 0x22 && table[0x0c..0x0e] != [0, 0] {
-            let rate = match u16::from_le_bytes([table[0x20], table[0x21]]) {
-                0xffff if len >= 0x5c => {
-                    u32::from_le_bytes(table[0x58..0x5c].try_into().unwrap()) & 0x7fff_ffff
+        if table[0] == 17 && len > 0x12 {
+            let device = &table[..len];
+            let size = u16::from_le_bytes([device[12], device[13]]);
+            if size != 0 {
+                let name = memory_kind(device[0x12]);
+                kind = Some(if kind.is_none_or(|k| k == name) {
+                    name
+                } else {
+                    ""
+                });
+                match module_mb(device, size) {
+                    Some(mb) => *sizes.entry(mb).or_insert(0) += 1,
+                    None => complete = false,
                 }
-                0xffff => 0,
-                value => u32::from(value),
-            };
-            // Derive a configured clock only for known DDR/DDR2/DDR3/DDR4/DDR5
-            // types. The firmware supplies transfers per second, not a sensor.
-            ddr &= matches!(table[0x12], 0x12 | 0x13 | 0x18 | 0x1a | 0x22);
-            if rate > 0 {
-                lowest = Some(rate.min(lowest.unwrap_or(rate)));
+                let rate = match device
+                    .get(0x20..0x22)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                {
+                    Some(0xffff) if len >= 0x5c => {
+                        u32::from_le_bytes(device[0x58..0x5c].try_into().unwrap()) & 0x7fff_ffff
+                    }
+                    Some(0xffff) | None => 0,
+                    Some(value) => u32::from(value),
+                };
+                if rate > 0 {
+                    info.speed = Some(rate.min(info.speed.unwrap_or(rate)));
+                }
             }
         }
         let strings = &table[len..];
@@ -206,7 +281,19 @@ fn configured_speed(mut table: &[u8]) -> Option<(u32, bool)> {
         };
         table = &strings[end + 2..];
     }
-    lowest.map(|speed| (speed, ddr))
+    info.kind = kind.unwrap_or_default();
+    if complete && !sizes.is_empty() {
+        let gb = sizes.keys().all(|mb| mb % 1024 == 0);
+        let parts = sizes
+            .iter()
+            .map(|(mb, count)| {
+                let size = if gb { mb / 1024 } else { *mb };
+                format!("{count}×{size}")
+            })
+            .collect::<Vec<_>>();
+        info.layout = format!("{} {}", parts.join(" + "), if gb { "GB" } else { "MB" });
+    }
+    info
 }
 
 struct Gpu {
@@ -316,14 +403,39 @@ mod tests {
         data[0] = 17;
         data[1] = 0x22;
         data[0x20..0x22].copy_from_slice(&2400u16.to_le_bytes());
-        assert_eq!(configured_speed(&data), None);
+        assert_eq!(parse_memory(&data).speed, None);
         let mut dimm = data.clone();
-        dimm[12] = 8;
+        dimm[12..14].copy_from_slice(&0x7fffu16.to_le_bytes());
+        dimm[0x1c..0x20].copy_from_slice(&32768u32.to_le_bytes());
         dimm[0x12] = 0x22;
         dimm[0x15..0x17].copy_from_slice(&6400u16.to_le_bytes());
         dimm[0x20..0x22].copy_from_slice(&5600u16.to_le_bytes());
-        data.extend(dimm);
-        assert_eq!(configured_speed(&data), Some((5600, true)));
+        data.extend_from_slice(&dimm);
+        data.extend_from_slice(&dimm);
+        let info = parse_memory(&data);
+        assert_eq!(info.layout, "2×32 GB");
+        assert_eq!(info.kind, "DDR5");
+        assert_eq!(info.speed, Some(5600));
+        assert_eq!(info.ddr_mhz(), Some(2800.));
+    }
+
+    #[test]
+    fn mixed_ram_and_missing_fields_do_not_invent_matching_sticks() {
+        let mut slot = [0u8; 0x17];
+        slot[0] = 17;
+        slot[1] = 0x15;
+        slot[0x12] = 0x1a;
+        slot[13] = 32;
+        let mut data = slot.to_vec();
+        slot[13] = 64;
+        data.extend(slot);
+        let info = parse_memory(&data);
+        assert_eq!(info.kind, "DDR4");
+        assert_eq!(info.layout, "1×8 + 1×16 GB");
+        assert_eq!(info.speed, None);
+        slot[12..14].fill(0xff);
+        data.extend(slot);
+        assert!(parse_memory(&data).layout.is_empty());
     }
 
     #[test]
@@ -334,12 +446,13 @@ mod tests {
         data[12] = 8;
         data[0x20..0x22].fill(0xff);
         data[0x58..0x5c].copy_from_slice(&72_000u32.to_le_bytes());
-        assert_eq!(configured_speed(&data), Some((72_000, false)));
+        assert_eq!(parse_memory(&data).speed, Some(72_000));
+        assert_eq!(parse_memory(&data).ddr_mhz(), None);
         for i in 0..0x5c {
-            assert_eq!(configured_speed(&data[..i]), None);
+            assert_eq!(parse_memory(&data[..i]).speed, None);
         }
         data[1] = 0x22;
-        assert_eq!(configured_speed(&data), None);
+        assert_eq!(parse_memory(&data).speed, None);
     }
 
     #[test]

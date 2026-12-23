@@ -1,7 +1,7 @@
 use crate::{
     TaskE,
     chart::{Metric, RANGES, Series, memory, rate},
-    clocks::Clocks,
+    clocks::{Clocks, MemoryInfo},
     history::Frame,
     metrics::Hardware,
     monitor::Shared,
@@ -18,6 +18,7 @@ pub struct Dashboard {
     latest: Option<Frame>,
     pub hardware: Hardware,
     clocks: Clocks,
+    memory: MemoryInfo,
     end: i64,
     pub hover: Option<(Metric, f32)>,
     pub storage_error: bool,
@@ -45,6 +46,7 @@ impl Dashboard {
         self.hardware.clone_from(&data.hardware);
         self.latest = data.latest.clone();
         self.clocks.clone_from(&data.clocks);
+        self.memory.clone_from(&data.memory);
         self.storage_error = data.history.error().is_some();
         let end = self
             .latest
@@ -148,6 +150,68 @@ impl Dashboard {
         }
         format!("{time}     {}", metric.format(value))
     }
+}
+
+const RAIL_WIDTH: f32 = 208.;
+const RAIL_PADDING: f32 = 12.;
+const SPEC_SIZE: f32 = 11.;
+
+fn clean_brand(name: &str) -> String {
+    name.replace("(R)", "")
+        .replace("(TM)", "")
+        .replace(['®', '™'], "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn cpu_model(name: &str) -> String {
+    let clean = clean_brand(name);
+    let model = clean
+        .split_once("Intel Core ")
+        .or_else(|| clean.split_once("AMD Ryzen "))
+        .map_or(clean.as_str(), |(_, model)| model);
+    let short = model
+        .split_whitespace()
+        .take_while(|word| !matches!(*word, "@" | "with" | "Processor") && !word.ends_with("-Core"))
+        .filter(|word| *word != "CPU")
+        .collect::<Vec<_>>()
+        .join(" ");
+    if short.is_empty() { clean } else { short }
+}
+
+fn gpu_model(name: &str) -> String {
+    let clean = clean_brand(name);
+    let model = match clean.as_str() {
+        s if s.starts_with("GeForce ") => format!("NVIDIA {s}"),
+        s if s.starts_with("Radeon ") => format!("AMD {s}"),
+        _ => clean,
+    };
+    model
+        .replace("NVIDIA GeForce ", "NVIDIA ")
+        .replace("AMD Radeon RX ", "AMD RX ")
+        .replace(" Graphics ", " ")
+}
+
+fn memory_model(info: &MemoryInfo, bytes: u64, fits: impl Fn(&str) -> bool) -> String {
+    let mut label = if info.layout.is_empty() && bytes > 0 {
+        format!("{:.1} GB", bytes as f64 / 1_073_741_824.)
+    } else {
+        info.layout.clone()
+    };
+    if !info.kind.is_empty() {
+        if !label.is_empty() {
+            label.push(' ');
+        }
+        label.push_str(info.kind);
+    }
+    if let Some(rate) = info.speed {
+        let full = format!("{label}  {rate} MT/s");
+        if fits(&full) {
+            return full.trim_start().to_owned();
+        }
+    }
+    label
 }
 
 fn move_widget(order: &mut Vec<Metric>, source: Metric, target: Metric) -> bool {
@@ -572,10 +636,10 @@ impl TaskE {
                     let (core, mem) = clocks.gpus.get(i).copied().unwrap_or((f32::NAN, f32::NAN));
                     let shared = info.hardware.adapters.get(i).is_some_and(|g| g.shared);
                     let memory = if shared {
-                        if let Some(mhz) = clocks.ddr_mhz {
+                        if let Some(mhz) = info.memory.ddr_mhz() {
                             stat("DDR clock", number(mhz, "MHz"))
                         } else {
-                            stat("RAM speed", number(clocks.ram_mt, "MT/s"))
+                            stat("RAM speed", number(info.memory.mt(), "MT/s"))
                         }
                     } else {
                         stat("Memory clock", number(mem, "MHz"))
@@ -594,8 +658,8 @@ impl TaskE {
                         row()
                             .gap(px(23.))
                             .flex_shrink_0()
-                            .child(stat("RAM speed", number(clocks.ram_mt, "MT/s")))
-                            .when_some(clocks.ddr_mhz, |el, mhz| {
+                            .child(stat("RAM speed", number(info.memory.mt(), "MT/s")))
+                            .when_some(info.memory.ddr_mhz(), |el, mhz| {
                                 el.child(stat("DDR clock", number(mhz, "MHz")))
                             }),
                     );
@@ -644,31 +708,52 @@ impl TaskE {
         )
     }
 
-    fn focus_view(&self, p: Palette, cx: &Context<Self>) -> Div {
+    fn focus_view(&self, p: Palette, window: &Window, cx: &Context<Self>) -> Div {
+        let fits = |text: &str| {
+            let style = TextStyle {
+                font_family: "Segoe UI".into(),
+                ..window.text_style()
+            };
+            let line = window.text_system().layout_line(
+                text.to_owned(),
+                px(SPEC_SIZE),
+                &[style.to_run(text.len())],
+                None,
+            );
+            line.width <= px(RAIL_WIDTH - 2. * (RAIL_PADDING + 1.))
+        };
         let current = self.prefs.selected;
         let rail = col()
             .id("rail-scroll")
             .overflow_y_scroll()
             .h_full()
-            .w(px(208.))
+            .w(px(RAIL_WIDTH))
             .gap(px(8.))
             .flex_shrink_0()
             .children(self.prefs.widgets().map(|m| {
                 let active = m == current;
                 let color = m.color(p);
+                let hw = &self.dashboard.hardware;
+                let spec = match m {
+                    Metric::Cpu => cpu_model(&hw.cpu),
+                    Metric::Ram => memory_model(&self.dashboard.memory, hw.ram_bytes, fits),
+                    Metric::Disk => hw.disk.clone(),
+                    Metric::Gpu(i) => hw
+                        .adapters
+                        .get(i)
+                        .map(|adapter| gpu_model(&adapter.name))
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
                 crate::motion::slide(
                     ("rail-motion", m.key()),
                     self.widget_epoch,
                     self.widget(m, p, cx)
                         .flex_1()
-                        .min_h(px(if matches!(m, Metric::Gpu(_)) {
-                            80.
-                        } else {
-                            66.
-                        }))
+                        .min_h(px(if spec.is_empty() { 62. } else { 73. }))
                         .max_h(px(108.))
                         .justify_center()
-                        .px(px(12.))
+                        .px(px(RAIL_PADDING))
                         .when(active, |el| el.bg(p.active).border_color(color.alpha(0.75)))
                         .child(
                             row()
@@ -678,9 +763,10 @@ impl TaskE {
                                 .child(stretch())
                                 .when(self.editing, |el| el.child(icon("grip", 14., p.dim))),
                         )
-                        .when(matches!(m, Metric::Gpu(_)), |el| {
+                        .when(!spec.is_empty(), |el| {
                             el.child(
-                                label(self.dashboard.description(m), 11., p.muted)
+                                label(spec, SPEC_SIZE, p.muted)
+                                    .line_height(px(14.))
                                     .truncate()
                                     .w_full(),
                             )
@@ -767,7 +853,7 @@ impl TaskE {
             .gap(px(16.))
             .child(header)
             .child(if focused {
-                self.focus_view(p, cx)
+                self.focus_view(p, window, cx)
             } else {
                 self.grid_view(p, cx)
             })
@@ -784,6 +870,44 @@ impl TaskE {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn compact_models_keep_the_part_number_and_gpu_vendor() {
+        assert_eq!(
+            cpu_model("12th Gen Intel(R) Core(TM) i5-12600K"),
+            "i5-12600K"
+        );
+        assert_eq!(
+            cpu_model("AMD Ryzen 7 9850X3D 8-Core Processor"),
+            "7 9850X3D"
+        );
+        assert_eq!(cpu_model("Intel(R) Core(TM) Ultra 7 155H"), "Ultra 7 155H");
+        assert_eq!(
+            cpu_model("AMD Ryzen 5 5600G with Radeon Graphics"),
+            "5 5600G"
+        );
+        assert_eq!(
+            gpu_model("NVIDIA GeForce RTX 5070 Ti"),
+            "NVIDIA RTX 5070 Ti"
+        );
+        assert_eq!(gpu_model("Radeon RX 7900 XTX"), "AMD RX 7900 XTX");
+        assert_eq!(gpu_model("Intel(R) UHD Graphics 770"), "Intel UHD 770");
+    }
+
+    #[test]
+    fn memory_speed_is_all_or_nothing() {
+        let info = MemoryInfo {
+            layout: "2×32 GB".into(),
+            kind: "DDR5",
+            speed: Some(6000),
+        };
+        assert_eq!(memory_model(&info, 0, |_| true), "2×32 GB DDR5  6000 MT/s");
+        assert_eq!(memory_model(&info, 0, |_| false), "2×32 GB DDR5");
+        assert_eq!(
+            memory_model(&MemoryInfo::default(), 16 << 30, |_| true),
+            "16.0 GB"
+        );
+    }
+
     #[test]
     fn drag_inserts_at_target_preserving_intermediate_order() {
         use Metric::*;
