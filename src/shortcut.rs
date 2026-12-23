@@ -38,26 +38,37 @@ pub fn focus_existing() -> bool {
     }
 }
 
-pub fn activation_requests() -> async_channel::Receiver<()> {
+pub fn activation_requests() -> async_channel::Receiver<Option<super::Page>> {
+    use super::Page;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::WAIT_OBJECT_0,
-        System::Threading::{CreateEventW, INFINITE, WaitForSingleObject},
+        System::Threading::{CreateEventW, INFINITE, WaitForMultipleObjects},
     };
-    let (tx, rx) = async_channel::bounded(1);
-    let raw = unsafe { CreateEventW(null(), 0, 0, ACTIVATE) };
-    if !raw.is_null() {
-        let event = unsafe { OwnedHandle::from_raw_handle(raw) };
-        // This thread sleeps for the lifetime of the single main window. It does
-        // not depend on sampling frequency, visibility or the selected page.
-        thread::spawn(move || {
-            while unsafe { WaitForSingleObject(event.as_raw_handle(), INFINITE) } == WAIT_OBJECT_0 {
-                if tx.send_blocking(()).is_err() {
-                    break;
-                }
-            }
-        });
-    }
+    // Stable identifiers are independent of tab order and display language.
+    let routes = [
+        (ACTIVATE, None),
+        (w!("Local\\LauncheR.TaskE.monitor"), Some(Page::Monitor)),
+        (w!("Local\\LauncheR.TaskE.processes"), Some(Page::Processes)),
+        (w!("Local\\LauncheR.TaskE.services"), Some(Page::Services)),
+        (w!("Local\\LauncheR.TaskE.autostart"), Some(Page::Autostart)),
+        (w!("Local\\LauncheR.TaskE.power"), Some(Page::Power)),
+        (w!("Local\\LauncheR.TaskE.internet"), Some(Page::Internet)),
+        (w!("Local\\LauncheR.TaskE.settings"), Some(Page::Settings)),
+    ];
+    let events: Vec<_> = routes.into_iter().filter_map(|(name, page)| {
+        let raw = unsafe { CreateEventW(null(), 0, 0, name) };
+        (!raw.is_null()).then(|| (unsafe { OwnedHandle::from_raw_handle(raw) }, page))
+    }).collect();
+    let (tx, rx) = async_channel::bounded(8);
+    thread::spawn(move || {
+        let handles: Vec<_> = events.iter().map(|(h, _)| h.as_raw_handle()).collect();
+        loop {
+            let code = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE) };
+            let Some((_, page)) = events.get((code - WAIT_OBJECT_0) as usize) else { break };
+            if tx.send_blocking(*page).is_err() { break; }
+        }
+    });
     rx
 }
 

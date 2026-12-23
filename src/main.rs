@@ -536,9 +536,16 @@ fn main() {
             cx.spawn(async move |cx| match open.await {
                 Ok(handle) => {
                     let _ = handle.update(cx, |_, window, _| window.activate_window());
-                    while requests.recv().await.is_ok() {
+                    while let Ok(page) = requests.recv().await {
                         if handle
-                            .update(cx, |_, window, _| window.activate_window())
+                            .update(cx, |app, window, cx| {
+                                if let Some(page) = page {
+                                    app.editing = false;
+                                    app.navigate(page, cx);
+                                    app.focus.focus(window, cx);
+                                }
+                                window.activate_window();
+                            })
                             .is_err()
                         {
                             break;
