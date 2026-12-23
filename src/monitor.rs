@@ -1,5 +1,5 @@
 use crate::{
-    clocks::{ClockSampler, Clocks},
+    clocks::{ClockSampler, Clocks, MemoryInfo, memory_info},
     history::{Frame, History, Retention, tick},
     metrics::{Hardware, Sampler},
     processes,
@@ -19,6 +19,7 @@ pub struct State {
     pub history: History,
     pub latest: Option<Frame>,
     pub clocks: Clocks,
+    pub memory: MemoryInfo,
     pub processes: Option<Result<Vec<processes::Process>, String>>,
 }
 pub type Shared = Arc<Mutex<State>>;
@@ -129,6 +130,7 @@ impl Worker {
                 latest: None,
                 processes: None,
                 clocks: Clocks::default(),
+                memory: memory_info(),
             }));
             let _ = wake.try_send(state.clone());
             let mut step = prefs.step;

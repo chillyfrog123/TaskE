@@ -1210,10 +1210,45 @@ fn render_row(
 
 struct RowTip(Entry, Palette);
 impl Render for RowTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let Self(entry, p) = self;
+        let detail = if entry.group.is_some() && entry.name == entry.detail {
+            "Click to expand or collapse".into()
+        } else if entry.group.is_none() && entry.usage.is_some() {
+            format!("PID {}", entry.pid).into()
+        } else {
+            entry.detail.clone()
+        };
+
+        // GPUI measures tooltips with min-content constraints. Resolve the
+        // width first so the wrapped command contributes its full height.
+        let fields = [
+            (entry.name.clone(), 13., FontWeight::SEMIBOLD, p.text, 2),
+            (detail, 12., FontWeight::NORMAL, p.muted, 10),
+            (entry.origin.clone(), 12., FontWeight::NORMAL, p.dim, 2),
+        ];
+        let width = fields
+            .iter()
+            .filter(|(text, ..)| !text.is_empty())
+            .map(|(text, size, weight, ..)| {
+                let style = TextStyle {
+                    font_family: "Segoe UI".into(),
+                    font_weight: *weight,
+                    ..window.text_style()
+                };
+                window
+                    .text_system()
+                    .layout_line(text.clone(), px(*size), &[style.to_run(text.len())], None)
+                    .width
+                    .ceil()
+            })
+            .max()
+            .unwrap_or_default()
+            .min(px(444.));
+
         col()
-            .max_w(px(470.))
+            .font_family("Segoe UI")
+            .w(width + px(26.))
             .p(px(12.))
             .gap(px(5.))
             .rounded(px(7.))
@@ -1221,26 +1256,24 @@ impl Render for RowTip {
             .border_color(p.edge)
             .bg(p.card)
             .shadow_md()
-            .child(semibold(entry.name.clone(), 13., p.text))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.muted)
-                    .child(if entry.group.is_some() {
-                        if entry.name != entry.detail {
-                            entry.detail.clone()
-                        } else {
-                            "Click to expand or collapse".into()
-                        }
-                    } else if entry.usage.is_some() {
-                        format!("PID {}", entry.pid).into()
-                    } else {
-                        entry.detail.clone()
+            .children(
+                fields
+                    .into_iter()
+                    .filter(|(text, ..)| !text.is_empty())
+                    .map(|(text, size, weight, color, lines)| {
+                        div()
+                            .w(width)
+                            .flex_shrink_0()
+                            .text_size(px(size))
+                            .font_weight(weight)
+                            .text_color(color)
+                            .line_height(px(18.))
+                            .whitespace_normal()
+                            .line_clamp(lines)
+                            .text_ellipsis()
+                            .child(text)
                     }),
             )
-            .when(!entry.origin.is_empty(), |el| {
-                el.child(label(entry.origin.clone(), 12., p.dim))
-            })
     }
 }
 
@@ -1331,6 +1364,62 @@ mod tests {
             group: None,
         })
         .collect()
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[test]
+    #[ignore = "Requires Direct3D"]
+    fn autostart_tooltip_wraps_before_source() {
+        struct Preview(Entity<RowTip>, Rc<Cell<Pixels>>);
+        impl Render for Preview {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let height = self.1.clone();
+                col()
+                    .size_full()
+                    .items_start()
+                    .p(px(12.))
+                    .bg(rgb(0x101012))
+                    .child(self.0.clone())
+                    .on_children_prepainted(move |bounds, _, _| height.set(bounds[0].size.height))
+            }
+        }
+        let height = Rc::new(Cell::new(px(0.)));
+        let observed = height.clone();
+        gpui_platform::application().run(move |cx| {
+            let open = cx.open_window(WindowOptions {
+                show: false,
+                focus: false,
+                titlebar: Some(TitlebarOptions { appears_transparent: true, ..Default::default() }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(500.), px(240.)), cx))),
+                ..Default::default()
+            }, move |_, cx| {
+                let mut entry = entries().remove(0);
+                entry.name = "KDE Connect".into();
+                entry.detail = r"C:\Program Files\WindowsApps\KDEe.V.KDEConnect_26.802.6845.0_x64__7vt06qxq7ptv8\bin\kdeconnect-indicator.exe".into();
+                entry.origin = "Packaged app".into();
+                let tip = cx.new(|_| RowTip(entry, Theme::Dark.colors()));
+                cx.new(|_| Preview(tip, observed))
+            });
+            cx.spawn(async move |cx| {
+                let handle = open.await.unwrap();
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                cx.update_window(handle.into(), |_, win, cx| {
+                    win.refresh();
+                    win.draw(cx).clear(cx);
+                    std::fs::create_dir_all("target/ui").unwrap();
+                    let image = win.render_to_image().unwrap();
+                    assert!(image.width() >= 470);
+                    image.save("target/ui/autostart-tooltip.png").unwrap();
+                }).unwrap();
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        // Four lines minimum (title, two command lines, source) plus gaps and padding.
+        assert!(
+            height.get() >= px(4. * 18. + 10. + 26.),
+            "{:?}",
+            height.get()
+        );
     }
 
     #[test]
