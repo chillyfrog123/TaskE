@@ -12,6 +12,8 @@ use std::{
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Link {
     name: String,
+    #[serde(skip)]
+    present: bool,
     #[serde(default)]
     apps: BTreeMap<String, u64>,
     #[serde(default)]
@@ -109,10 +111,9 @@ impl History {
                 .clone_from(name);
         }
         for (id, l) in &mut self.links {
-            let (a, b) = links
-                .iter()
-                .find(|r| &r.0 == id)
-                .map_or((0, 0), |r| (r.2, r.3));
+            let current = links.iter().find(|r| &r.0 == id);
+            l.present = current.is_some();
+            let (a, b) = current.map_or((0, 0), |r| (r.2, r.3));
             // The service owns cumulative octets. Local deltas drive only the live graph.
             if self.standalone || !self.reader.active() {
                 l.down += a;
@@ -159,12 +160,13 @@ impl History {
         }
     }
     fn breakdown(&self, app: &str, n: u64) -> Vec<(String, u64)> {
-        let mut parts: Vec<_> = self
-            .links
-            .iter()
-            .filter(|(id, _)| !id.is_empty())
-            .filter_map(|(_, link)| link.apps.get(app).map(|&v| (link.name.clone(), v)))
-            .collect();
+        let mut grouped = BTreeMap::new();
+        for (id, link) in &self.links {
+            if !id.is_empty() && let Some(&v) = link.apps.get(app) {
+                *grouped.entry(link.name.clone()).or_insert(0u64) += v;
+            }
+        }
+        let mut parts: Vec<_> = grouped.into_iter().collect();
         let missing = n.saturating_sub(parts.iter().map(|r| r.1).sum());
         if missing > 0 {
             parts.push(("Unassigned".into(), missing));
@@ -172,6 +174,16 @@ impl History {
         parts.sort_by_key(|r| std::cmp::Reverse(r.1));
         parts
     }
+    // Virtual switches can get a fresh GUID on each boot. Keep the saved
+    // counters intact and show one current interface per Windows alias.
+    fn filters(&self) -> Vec<(&String, &Link)> {
+        let mut seen = std::collections::HashSet::new();
+        self.links.iter().filter(|(id, link)| {
+            let name = link.name.trim();
+            !id.is_empty() && link.present && !name.is_empty() && seen.insert(name.to_lowercase())
+        }).collect()
+    }
+
     fn summary(&self, id: Option<&str>) -> Link {
         // The empty key holds the monitor's aggregate, excluding duplicate virtual traffic.
         let mut total = self
@@ -210,7 +222,13 @@ impl TaskE {
         else {
             return label("Waiting for network data…", 14., p.muted);
         };
-        let total = h.summary(self.adapter.as_deref());
+        let links = h.filters();
+        let selected = self.adapter.as_ref().and_then(|id| {
+            let name = h.links.get(id)?.name.trim().to_lowercase();
+            links.iter().find(|(k,l)| l.name.trim().to_lowercase() == name
+                && !self.prefs.hidden_adapters.contains(k)).map(|(k,_)| (*k).clone())
+        });
+        let total = h.summary(selected.as_deref());
         let (rx, tx) = *total.samples.back().unwrap();
         let panel = || {
             col()
@@ -237,8 +255,8 @@ impl TaskE {
             .flex_shrink_0();
         for (i, (key, name)) in std::iter::once((None, "All adapters".to_string()))
             .chain(
-                h.links
-                    .iter()
+                links
+                    .into_iter()
                     .filter(|(k, _)| {
                         !k.is_empty()
                             && (self.editing_adapters || !self.prefs.hidden_adapters.contains(k))
@@ -256,7 +274,7 @@ impl TaskE {
                 name
             };
             filters = filters.child(
-                segment(("link", i), self.adapter == key, p)
+                segment(("link", i), selected == key, p)
                     .child(name)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if app.editing_adapters
@@ -345,7 +363,7 @@ impl TaskE {
                     format!(
                         "{}  ·  {}  ·  In + out",
                         h.source(),
-                        if self.adapter.is_some() {
+                        if selected.is_some() {
                             &total.name
                         } else {
                             "All adapters"
@@ -355,7 +373,7 @@ impl TaskE {
                     p.muted,
                 )),
         );
-        let mut ranked: Vec<_> = if self.adapter.is_some() {
+        let mut ranked: Vec<_> = if selected.is_some() {
             &total.apps
         } else {
             &h.apps
@@ -380,7 +398,7 @@ impl TaskE {
             ranked.truncate(self.prefs.app_limit);
         }
         for (name, n) in ranked {
-            let details = if self.adapter.is_none() && self.prefs.show_breakdown {
+            let details = if selected.is_none() && self.prefs.show_breakdown {
                 h.breakdown(&name, n)
             } else {
                 vec![]
@@ -487,6 +505,11 @@ fn adapter_history_survives_disconnect_and_restart() {
         &dir,
     );
     assert_eq!(h.summary(Some("wifi")).samples.back(), Some(&(0., 0.)));
+    assert_eq!(h.filters().len(), 1);
+    assert_eq!(h.filters()[0].0, "eth");
+    let mut duplicates = h.clone();
+    duplicates.links.insert("other".into(), Link { name: " ethernet ".into(), present: true, ..Default::default() });
+    assert_eq!(duplicates.filters().len(), 1);
     h.save(&dir);
     let saved = History::open(&dir);
     assert_eq!(saved.summary(Some("wifi")).down, 123);

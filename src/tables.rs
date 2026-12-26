@@ -194,7 +194,10 @@ impl RowMenu {
 
 fn snapshot(page: Page) -> Result<Vec<Entry>, String> {
     if page == Page::Services {
-        Ok(inventory::services()?
+        let services = inventory::services();
+        #[cfg(all(test, feature = "ui-tests"))]
+        let services = services.or_else(crate::ui_tests::service_fixture);
+        Ok(services?
             .into_iter()
             .map(|s| Entry {
                 name: s.name.into(),

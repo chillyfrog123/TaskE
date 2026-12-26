@@ -6,7 +6,7 @@ A native Windows task manager with resource, power and network history.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows)
 ![Rust](https://img.shields.io/badge/Rust-GPUI-000000?style=flat-square&logo=rust)
-![Version](https://img.shields.io/badge/release-v0.6.2-FF963C?style=flat-square)
+![Version](https://img.shields.io/badge/release-v0.6.4-FF963C?style=flat-square)
 
 [**Download TaskE**](https://github.com/chillyfrog123/TaskE/releases/latest) · [User guide](docs/usage.md) · [Background services](service/README.md)
 
@@ -36,7 +36,9 @@ Screenshots use sample data. Power readings combine available sensors and estima
 
 ## Getting started
 
-Download and run [**TaskE.exe** for Windows x64](https://github.com/chillyfrog123/TaskE/releases/latest/download/TaskE.exe). The app uses the Microsoft Visual C++ x64 runtime.
+Download the [Windows x64 ZIP](https://github.com/chillyfrog123/TaskE/releases/download/v0.6.4/TaskE-0.6.4-win-x64.zip), extract it and run **TaskE.exe**. The app uses the Microsoft Visual C++ x64 runtime.
+
+Open **Settings → Updates** for manual checks and automatic notifications. The Internet tab shows each current adapter name once and keeps past traffic in your totals.
 
 For **24/7 history**, open **Settings → Services**. Both monitors are built into **TaskE.exe**. No scripts or separate downloads are needed. Install, update or uninstall each independently with Windows administrator approval. History stays on disk. Power Monitor saves energy and charts. Network Monitor tracks TCP and UDP by app and adapter using ETW. Each service has status, start, stop, restart and **Start with Windows** controls. For v0.6.0 see the [legacy instructions](service/README.md).
 

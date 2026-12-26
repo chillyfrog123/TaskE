@@ -1,7 +1,7 @@
 1 ICON "assets/TaskE.ico"
 1 VERSIONINFO
-FILEVERSION 0,6,3,0
-PRODUCTVERSION 0,6,3,0
+FILEVERSION 0,6,4,0
+PRODUCTVERSION 0,6,4,0
 FILETYPE 1
 BEGIN
  BLOCK "StringFileInfo"
@@ -12,8 +12,8 @@ BEGIN
    VALUE "ProductName", "TaskE"
    VALUE "InternalName", "TaskE"
    VALUE "OriginalFilename", "TaskE.exe"
-   VALUE "FileVersion", "0.6.3"
-   VALUE "ProductVersion", "0.6.3"
+   VALUE "FileVersion", "0.6.4"
+   VALUE "ProductVersion", "0.6.4"
   END
  END
  BLOCK "VarFileInfo"

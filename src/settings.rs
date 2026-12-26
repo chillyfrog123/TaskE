@@ -19,12 +19,14 @@ pub enum Section {
     Power,
     Internet,
     Services,
+    Updates,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Preferences {
     pub theme: Theme,
+    pub auto_updates: bool,
     pub(crate) internet_tab_added: bool,
     pub power: crate::power::Config,
     pub hidden_panels: Vec<crate::power_view::Widget>,
@@ -56,6 +58,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
+            auto_updates: true,
             internet_tab_added: true,
             power: Default::default(),
             hidden_panels: vec![],
@@ -431,6 +434,7 @@ impl TaskE {
                     (Section::Power, "Power", "bolt"),
                     (Section::Internet, "Internet", "network"),
                     (Section::Services, "Services", "services"),
+                    (Section::Updates, "Updates", "refresh"),
                 ]
                 .map(|(value, title, glyph)| {
                     let active = value == section;
@@ -442,8 +446,14 @@ impl TaskE {
                         .when(active, |el| el.bg(p.active))
                         .child(icon(glyph, 15., if active { p.text } else { p.muted }))
                         .child(label(title, 13., if active { p.text } else { p.muted }))
+                        .when(value == Section::Updates && self.updates.available(), |el| {
+                            el.child(stretch()).child(dot(p.accent))
+                        })
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.settings_section = value;
+                            if value == Section::Updates {
+                                app.updates.dismiss();
+                            }
                             if value == Section::Services {
                                 app.refresh_monitors(cx);
                             }
@@ -459,13 +469,28 @@ impl TaskE {
             Section::Power => "Power",
             Section::Internet => "Internet",
             Section::Services => "Services",
+            Section::Updates => "Updates",
         };
         let content = col()
             .w_full()
             .max_w(px(852.))
             .gap(px(12.))
             .child(semibold(heading, 23., p.text).mb(px(10.)));
-        let content = if section == Section::Services {
+        let content = if section == Section::Updates {
+            content.child(self.update_settings(p, cx))
+                .child(block(p).child(setting(
+                    p, "clock", "Check automatically",
+                    "Check GitHub at startup and every 6 hours while TaskE is open.",
+                    switch("auto-updates", self.prefs.auto_updates, p)
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.prefs.auto_updates = !app.prefs.auto_updates;
+                            app.save(cx);
+                            if app.prefs.auto_updates {
+                                app.check_updates(cx);
+                            }
+                        })),
+                )))
+        } else if section == Section::Services {
             content.child(self.monitor_settings(p, cx))
         } else if section == Section::Power {
             content.child(self.power_settings(p, cx))
@@ -744,14 +769,15 @@ mod tests {
         };
         let mut p = Preferences::read(&path);
         p.sync_adapters(&[card("a"), card("b")]);
-        assert!(p.top && p.escape && p.focused);
+        assert!(p.top && p.escape && p.focused && p.auto_updates);
+        p.auto_updates = false;
         assert_eq!(p.step, 2);
         assert_eq!(p.order, [Gpu(0), Gpu(1), Ram, Cpu, Disk, Network]);
         p.retention.memory = false;
         p.step = 1;
         p.write(&path).unwrap();
         let mut p = Preferences::read(&path);
-        assert!(p.retention.usage && !p.retention.memory && p.step == 1);
+        assert!(p.retention.usage && !p.retention.memory && p.step == 1 && !p.auto_updates);
         p.sync_adapters(&[card("b"), card("a")]);
         assert_eq!(p.selected, Gpu(1));
         assert_eq!(p.order, [Gpu(1), Gpu(0), Ram, Cpu, Disk, Network]);

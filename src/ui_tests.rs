@@ -10,6 +10,22 @@ use crate::{
 use core::prelude::v1::test;
 use std::sync::{Arc, Mutex};
 
+// Keep the menu test usable on desktops where Windows denies service enumeration.
+pub(super) fn service_fixture(error: String) -> Result<Vec<inventory::Service>, String> {
+    if !error.contains("(os error 5)") {
+        return Err(error);
+    }
+    eprintln!("Using sample service rows because enumeration failed: {error}");
+    Ok((1..=24).map(|id| inventory::Service {
+        name: format!("TaskE.Test.{id}"),
+        display: format!("Sample service {id}"),
+        status: "Running",
+        pid: 0,
+        can_stop: true,
+        group: "Test".into(),
+    }).collect())
+}
+
 fn data(dir: &std::path::Path) -> monitor::Shared {
     let mut history = history::History::open(dir, vec!["integrated".into(), "discrete".into()]);
     let now = jiff::Timestamp::now().as_second();
@@ -318,7 +334,31 @@ fn render_and_interact() {
                     ).to_image().save(out.join(format!("{name}.png"))).unwrap();
                 }).unwrap();
             };
-            view.update(cx,|v,cx|v.navigate(Page::Internet,cx));
+            view.update(cx,|v,cx|{
+                v.updates.finish(Ok(Some(semver::Version::new(0, 7, 0))));
+                cx.notify();
+            });
+            act(cx,"update-notice",None);
+            act(cx,"update-dismissed",Some(((1165.,746.),None)));
+            view.update(cx,|v,cx|assert!(v.page==Page::Monitor && v.updates.available() && v.update_notice(v.prefs.theme.colors(),cx).is_none()));
+            view.update(cx,|v,cx|{
+                v.updates.finish(Ok(Some(semver::Version::new(0, 7, 1))));
+                v.prefs.theme=Theme::Light;
+                cx.notify();
+            });
+            act(cx,"update-light",None);
+            act(cx,"update-settings",Some(((1000.,745.),None)));
+            assert!(view.read_with(cx,|v,_|v.page==Page::Settings && v.settings_section==settings::Section::Updates));
+            act(cx,"update-manual",Some(((1134.,314.),None)));
+            assert!(view.read_with(cx,|v,_|!v.prefs.auto_updates && !Preferences::read(&v.dir).auto_updates));
+            view.update(cx,|v,cx|{v.updates.finish(Ok(None));cx.notify();});
+            act(cx,"update-withdrawn",None);
+            view.update(cx,|v,cx|{
+                v.updates=Default::default();
+                v.prefs.theme=Theme::Dark;
+                v.settings_section=settings::Section::General;
+                v.navigate(Page::Internet,cx);
+            });
             act(cx,"internet",None);
             act(cx,"internet-adapters",Some(((1150.,80.),None)));
             assert!(view.read_with(cx,|v,_|v.editing_adapters));

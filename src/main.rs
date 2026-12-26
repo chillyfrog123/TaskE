@@ -17,6 +17,7 @@ mod shortcut;
 mod storage;
 mod tables;
 mod ui;
+mod updates;
 #[cfg(all(test, feature = "ui-tests"))]
 mod ui_tests;
 
@@ -87,6 +88,7 @@ struct TaskE {
     dir: PathBuf,
     focus: FocusHandle,
     settings_section: settings::Section,
+    updates: updates::Updates,
     monitors: [monitor_settings::Monitor; 2],
     power: power_view::PowerView,
     adapter: Option<String>,
@@ -107,11 +109,9 @@ impl TaskE {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let prefs = Preferences::read(&dir);
-        let shortcut_error = if prefs.escape || prefs.custom.is_some() {
-            shortcut::apply(prefs.escape, prefs.custom).err()
-        } else {
-            None
-        };
+        // Also reconcile an old helper when persisted shortcuts are now off.
+        // apply does not start a helper unless a binding is requested.
+        let shortcut_error = shortcut::apply(prefs.escape, prefs.custom).err();
         cx.spawn_in(window, async move |this, cx| {
             let mut last_services = Instant::now();
             let mut process_list_paused = false;
@@ -185,6 +185,7 @@ impl TaskE {
             dir,
             focus,
             settings_section: Default::default(),
+            updates: Default::default(),
             monitors: Default::default(),
             adapter: None,
             editing_adapters: false,
@@ -195,6 +196,9 @@ impl TaskE {
         };
         if app.page != Page::Monitor {
             app.refresh(cx);
+        }
+        if !cfg!(test) {
+            app.start_update_checks(cx);
         }
         app
     }
@@ -261,6 +265,9 @@ impl TaskE {
                     13.,
                     if active { p.text } else { p.text.alpha(0.86) },
                 ))
+            })
+            .when(page == Page::Settings && self.updates.available(), |el| {
+                el.relative().child(dot(p.accent).absolute().top(px(4.)).right(px(4.)))
             })
             .when(self.editing && page != Page::Settings, |el| {
                 self.editable_tab(el, page, p, cx)
@@ -459,6 +466,7 @@ impl Render for TaskE {
                             }),
                     ),
             )
+            .children(self.update_notice(p, cx))
             .children(self.table_menu(window, p, cx))
             .children(self.resize_overlay(cx))
             .children(self.process_details(p, cx))
@@ -486,7 +494,53 @@ fn already_open() -> bool {
     }
 }
 
+// Only these two existing settings are needed for headless maintenance. Fail
+// closed on missing/corrupt settings rather than treating them as disabled.
+fn saved_shortcut_bindings(data: &[u8]) -> Option<(bool, Option<u8>)> {
+    let prefs: serde_json::Value = serde_json::from_slice(data).ok()?;
+    let escape = prefs.get("escape")?.as_bool()?;
+    let custom = prefs.get("custom")?;
+    let custom = if custom.is_null() {
+        None
+    } else {
+        let key = u8::try_from(custom.as_u64()?).ok()?;
+        if !key.is_ascii_uppercase() && !key.is_ascii_digit() { return None; }
+        Some(key)
+    };
+    Some((escape, custom))
+}
+
+fn refresh_shortcuts() -> i32 {
+    use std::io::Read;
+    let Some(dir) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return 2; };
+    let Ok(file) = std::fs::File::open(dir.join("TaskE").join("settings.json")) else { return 2; };
+    let mut bytes = Vec::new();
+    const LIMIT: u64 = 1024 * 1024;
+    if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > LIMIT { return 2; }
+    let Some((escape, custom)) = saved_shortcut_bindings(&bytes) else { return 2; };
+    if shortcut::apply(escape, custom).is_ok() { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn shortcut_maintenance_reads_only_explicit_valid_existing_bindings() {
+        assert_eq!(saved_shortcut_bindings(br#"{"escape":true,"custom":75,"other":123}"#), Some((true, Some(b'K'))));
+        assert_eq!(saved_shortcut_bindings(br#"{"escape":false,"custom":null}"#), Some((false, None)));
+        for invalid in [br#"{}"#.as_slice(), br#"{"escape":false}"#, br#"{"escape":true,"custom":255}"#, br#"{"escape":1,"custom":null}"#, br#"{"escape":false,"custom":"K"}"#, b"bad"] {
+            assert_eq!(saved_shortcut_bindings(invalid), None);
+        }
+    }
+}
+
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--refresh-shortcuts") {
+        let code = if std::env::args_os().nth(2).is_some() { 2 } else { refresh_shortcuts() };
+        std::process::exit(code);
+    }
     if let Some(code) = inventory::admin_main() {
         std::process::exit(code);
     }

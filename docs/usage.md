@@ -15,6 +15,12 @@ A Windows x64 resource monitor built with Rust, GPUI and Direct3D 11. Run `dist\
 
 Select **Edit mode** above Settings in the sidebar or the pencil beside the gear in the top bar. This unlocks tab, widget and column layout controls. Drag tabs to reorder them. Right-click a movable tab to show or hide tabs or choose **Reset tabs**. One tab always stays visible. Select **Done editing** or the checkmark to lock the layout. TaskE saves changes automatically and starts on the first visible tab with editing off. Ctrl+1 through Ctrl+5 open tabs in visible order. Ctrl+, opens Settings.
 
+## App updates
+
+TaskE checks the public [GitHub releases](https://github.com/chillyfrog123/LauncheR-Plugins/releases) at startup and every six hours while open. Only stable TaskE Windows builds qualify. Choose **Settings → Updates** to turn automatic checks off or **Check now** to check manually.
+
+Click the notification to see the update, or dismiss it and use the dot on Settings to find it later. **View release on GitHub** opens the matching release in your browser. TaskE does not download or install anything automatically.
+
 ## Power and Internet
 
 - **Power** shows current and average draw, cost and energy by day, week, month and lifetime. Switch between W and kWh or click a component for its graph. Settings → Power controls the tariff, estimates, component exclusions, recording and history reset.

@@ -19,6 +19,7 @@ use windows_sys::{
 pub const MAIN_MUTEX: *const u16 = w!("Local\\TaskE.Main.91C84F70");
 const ACTIVATE: *const u16 = w!("Local\\TaskE.Activate.91C84F70");
 const VERSION: u32 = WM_APP + 3;
+const PROTOCOL_VERSION: usize = 3;
 
 // Ask the owning UI thread to activate its own window. The session-local
 // event carries no data and auto-resets, coalescing rapid key repeats.
@@ -107,6 +108,10 @@ fn helper() -> HWND {
     unsafe { FindWindowExW(HWND_MESSAGE, null_mut(), CLASS, null()) }
 }
 
+fn old_helper_version(version: usize) -> bool {
+    version < PROTOCOL_VERSION
+}
+
 fn valid_key(key: u8) -> bool {
     key.is_ascii_uppercase() || key.is_ascii_digit()
 }
@@ -124,11 +129,18 @@ pub fn apply(escape: bool, custom: Option<u8>) -> Result<(), String> {
         let sent = unsafe {
             SendMessageTimeoutW(hwnd, VERSION, 0, 0, SMTO_ABORTIFHUNG, 1000, &mut version)
         };
-        if sent != 0 && version == 0 {
-            unsafe {
-                SendMessageTimeoutW(hwnd, CONFIGURE, 0, 0, SMTO_ABORTIFHUNG, 1500, null_mut());
-            }
+        if sent == 0 {
+            return Err("Shortcut helper did not respond.".into());
+        }
+        if old_helper_version(version) {
+            let mut result = 0;
+            let retired = unsafe {
+                SendMessageTimeoutW(hwnd, CONFIGURE, 0, 0, SMTO_ABORTIFHUNG, 1500, &mut result)
+            };
             hwnd = helper();
+            if retired == 0 || !hwnd.is_null() {
+                return Err("Could not retire the previous shortcut helper.".into());
+            }
         }
     }
 
@@ -267,7 +279,7 @@ unsafe extern "system" fn escape_only(code: i32, msg: usize, data: isize) -> isi
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     match msg {
-        VERSION => 2,
+        VERSION => PROTOCOL_VERSION as isize,
         CONFIGURE => {
             let Ok(key) = u8::try_from(l) else { return 0 };
             if w > 1 || (key != 0 && !valid_key(key)) {
@@ -353,6 +365,13 @@ fn run() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn previous_shortcut_helpers_are_replaced_on_next_launch() {
+        assert_eq!(PROTOCOL_VERSION, 3);
+        assert!([0, 1, 2].into_iter().all(old_helper_version));
+        assert!(!old_helper_version(3));
+        assert!(!old_helper_version(4));
+    }
     #[test]
     fn custom_shortcuts_are_uppercase_letters_or_digits() {
         let valid = (0..=u8::MAX)
