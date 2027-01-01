@@ -1,0 +1,38 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/start-with-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: windows-x64-${{ hashFiles('Cargo.lock', 'service/power/Cargo.lock') }}
+      - name: Build TaskE and the embedded monitors
+        run: cargo +stable-x86_64-pc-windows-msvc build --locked --release --bin TaskE
+      - name: Run unit tests
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked --release --bin TaskE
+      - name: Package the portable build
+        run: |
+          $version = (Get-Item target/release/TaskE.exe).VersionInfo.ProductVersion
+          New-Item -ItemType Directory -Force dist
+          Compress-Archive target/release/TaskE.exe "dist/TaskE-$version-win-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TaskE-win-x64
+          path: dist/*
+          if-no-files-found: error
