@@ -457,6 +457,9 @@ impl TaskE {
                             if value == Section::Services {
                                 app.refresh_monitors(cx);
                             }
+                            if value == Section::Integration {
+                                app.refresh_autostart();
+                            }
                             app.cancel_power_edit();
                             app.recording = false;
                             cx.notify();
@@ -607,7 +610,23 @@ impl TaskE {
                             })),
                     )
                 });
-            content.child(semibold("Windows",13.,p.muted))
+            content
+                .child(semibold("Autostart", 13., p.muted))
+                .child(block(p).child(setting(
+                    p,
+                    "power",
+                    "Start TaskE with Windows",
+                    "Open TaskE when you sign in. Background services have separate settings.",
+                    switch("start-with-windows", self.start_with_windows, p)
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.recording = false;
+                            app.toggle_autostart(cx);
+                        })),
+                )))
+                .when_some(self.autostart_error.clone(), |el, error| {
+                    el.child(div().text_size(px(12.)).text_color(p.alert).child(error))
+                })
+                .child(semibold("Shortcuts", 13., p.muted).mt(px(12.)))
                 .child(block(p)
                     .child(setting(p,"monitor","Open TaskE with Ctrl + Shift + Esc","Use TaskE instead of Task Manager for this shortcut.",
                         switch("escape",self.prefs.escape,p).on_click(cx.listener(|app,_,_,cx|app.apply_shortcuts(!app.prefs.escape,app.prefs.custom,cx)))))

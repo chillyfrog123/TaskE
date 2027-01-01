@@ -23,6 +23,7 @@ mod ui_tests;
 
 use dashboard::Dashboard;
 use gpui::{prelude::*, *};
+use inventory::autostart;
 use settings::Preferences;
 use std::{
     path::PathBuf,
@@ -94,6 +95,8 @@ struct TaskE {
     adapter: Option<String>,
     editing_adapters: bool,
     recording: bool,
+    start_with_windows: bool,
+    autostart_error: Option<String>,
     shortcut_error: Option<String>,
     save_error: bool,
 }
@@ -191,9 +194,14 @@ impl TaskE {
             editing_adapters: false,
             power: Default::default(),
             recording: false,
+            start_with_windows: false,
+            autostart_error: None,
             shortcut_error,
             save_error: false,
         };
+        if !cfg!(test) && !cfg!(debug_assertions) {
+            app.update_autostart(autostart::Action::Launch);
+        }
         if app.page != Page::Monitor {
             app.refresh(cx);
         }
@@ -217,6 +225,36 @@ impl TaskE {
         }
     }
 
+    fn update_autostart(&mut self, action: autostart::Action) {
+        if cfg!(test) {
+            return;
+        }
+        match autostart::apply(action) {
+            Ok(enabled) => {
+                self.start_with_windows = enabled;
+                if action != autostart::Action::Check || enabled {
+                    self.autostart_error = None;
+                }
+            }
+            Err(error) => {
+                // A registry write may have succeeded before a later step failed.
+                if let Ok(enabled) = autostart::apply(autostart::Action::Check) {
+                    self.start_with_windows = enabled;
+                }
+                self.autostart_error = Some(error);
+            }
+        }
+    }
+
+    fn refresh_autostart(&mut self) {
+        self.update_autostart(autostart::Action::Check);
+    }
+
+    fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
+        self.update_autostart(autostart::Action::Set(!self.start_with_windows));
+        cx.notify();
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         self.save_error = self.prefs.write(&self.dir).is_err();
         cx.notify();
@@ -232,8 +270,12 @@ impl TaskE {
         }
         self.cancel_power_edit();
         self.page = page;
-        if page == Page::Settings && self.settings_section == settings::Section::Services {
-            self.refresh_monitors(cx);
+        if page == Page::Settings {
+            match self.settings_section {
+                settings::Section::Services => self.refresh_monitors(cx),
+                settings::Section::Integration => self.refresh_autostart(),
+                _ => {}
+            }
         }
         self.recording = false;
         self.dashboard.hover = None;
@@ -537,6 +579,13 @@ mod maintenance_tests {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--install-autostart") {
+        if std::env::args_os().nth(2).is_some() {
+            std::process::exit(2);
+        }
+        let result = autostart::apply(autostart::Action::Install);
+        std::process::exit(i32::from(result.is_err()));
+    }
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--refresh-shortcuts") {
         let code = if std::env::args_os().nth(2).is_some() { 2 } else { refresh_shortcuts() };
         std::process::exit(code);

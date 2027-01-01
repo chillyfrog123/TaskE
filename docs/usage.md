@@ -1,6 +1,6 @@
 # TaskE
 
-A Windows x64 resource monitor built with Rust, GPUI and Direct3D 11. Run `dist\TaskE.exe` as a regular user. The build uses the Microsoft Visual C++ x64 runtime.
+A Windows x64 resource monitor built with Rust, GPUI and Direct3D 11. Run the installer as a regular user or open `TaskE.exe` from the extracted portable ZIP. The build uses the Microsoft Visual C++ x64 runtime.
 
 ## Using TaskE
 
@@ -28,13 +28,25 @@ Click the notification to see the update, or dismiss it and use the dot on Setti
 - **Settings → Services** shows TaskE's two optional monitors. Each has Start, Stop, Restart and Start with Windows. Switching autostart off leaves a running service active and allows manual starts. See [setup and storage](../service/README.md).
 - In **Edit mode**, drag Power or Internet widgets to reorder them. Right-click a widget to hide, restore or reset widgets for that tab.
 
+## Start with Windows
+
+The installer registers TaskE for your Windows account and adds a Start menu shortcut. The portable build registers itself on first launch, so extract it to a permanent folder before opening it. Windows opens the TaskE window at sign-in and restores any enabled shortcuts.
+
+To stop automatic launches, turn off **Settings → Integration → Start TaskE with Windows**. This removes TaskE’s sign-in command immediately and preserves your choice across upgrades and reinstalls. It leaves the current window, shortcuts and optional monitoring services alone. If you disable TaskE from the Autostart tab or Windows Task Manager, it stays off until you enable it again.
+
+The installer and ZIP share one startup setting. When startup is on, Windows starts the last copy you opened. If you move the portable app, open it once from its new folder.
+
+TaskE saves the registered command in `HKEY_CURRENT_USER\Software\TaskE\StartupCommand`. Turning the switch off saves an empty command and removes the **TaskE** value from the current user’s Windows **Run** key.
+
+Before replacing or uninstalling TaskE, disable any shortcuts in **Settings → Integration** and close the window. To remove the installed app, use **Windows Settings → Apps → Installed apps**. To remove a portable copy, turn off startup before deleting the executable. Settings and history stay on disk. Uninstall any optional monitors separately in **Settings → Services** before removing TaskE.
+
 ## Shortcuts
 
 In Settings → Integration, opt into Ctrl+Shift+Esc or select a custom Ctrl+Alt shortcut with a letter or digit. On keyboard layouts that use AltGr, pick a combination that leaves the characters you need available.
 
-Enabling a shortcut starts a small session helper using the same executable. Pressing the shortcut brings the existing window forward, restoring it if minimized. When no monitor is open, it launches one. Closing the window stops the dashboard sampler. The shortcut helper and installed monitoring services can keep running. Disabling both shortcuts closes the helper. Sign-out ends it as well. After signing in again, launch TaskE once to restore the saved shortcuts. Keep the executable in place while the helper is active.
+Enabling a shortcut starts a small session helper using the same executable. Pressing the shortcut brings the existing window forward, restoring it if minimized. When no monitor is open, it launches one. Closing the window stops the dashboard sampler. The shortcut helper and installed monitoring services can keep running. Disabling both shortcuts closes the helper. Sign-out ends it as well. If automatic startup is off, launch TaskE once after signing in to restore the saved shortcuts. Keep the executable in place while the helper is active.
 
-The helper uses Windows hotkey registration. If Ctrl+Shift+Esc is already reserved, it uses an Escape-specific keyboard hook for that chord. No keystrokes are stored. No sign-in entry or system Task Manager replacement is installed. Other ways of opening Windows Task Manager remain available.
+The helper uses Windows hotkey registration. If Ctrl+Shift+Esc is already reserved, it uses an Escape-specific keyboard hook for that chord. No keystrokes are stored. Shortcut settings do not change the sign-in entry or replace Windows Task Manager. Other ways of opening Windows Task Manager remain available.
 
 ## History
 

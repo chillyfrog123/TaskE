@@ -32,6 +32,21 @@ jobs:
           $version = (Get-Item target/release/TaskE.exe).VersionInfo.ProductVersion
           New-Item -ItemType Directory -Force dist
           Compress-Archive target/release/TaskE.exe "dist/TaskE-$version-win-x64.zip"
+      - name: Build the per-user installer
+        run: |
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
+            throw 'Unexpected Inno Setup checksum'
+          }
+          $dir = "$env:RUNNER_TEMP\Inno"
+          $result = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`""
+          if ($result.ExitCode -ne 0) { throw 'Could not install Inno Setup' }
+          & "$dir\ISCC.exe" installer\TaskE.iss
+      - name: Verify install, upgrade, opt-out and uninstall
+        run: .\installer\test.ps1
+      - name: Record checksums
+        run: Get-FileHash dist/* | Format-List
       - uses: actions/upload-artifact@v4
         with:
           name: TaskE-win-x64
