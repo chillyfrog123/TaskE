@@ -1,3 +1,4 @@
+pub mod autostart;
 mod setup;
 use super::*;
 pub use setup::{Setup, setup_monitor};
@@ -141,31 +142,35 @@ fn change_approval(machine: bool, category: &str, name: &str, enable: bool) -> W
     } else {
         HKEY_CURRENT_USER
     };
-    let key = writable_key(
-        root,
-        &format!(r"{VERSION}\Explorer\StartupApproved\{category}"),
-        true,
-    )?;
-    let value = wide(name);
+    set_approval(root, category, name, enable)
+}
+
+fn read_approval(root: HKEY, path: &str, name: &str) -> WinResult<Option<[u8; 12]>> {
     let mut previous = [0u8; 12];
     let mut len = previous.len() as u32;
     let code = unsafe {
         RegGetValueW(
-            key.0,
-            null(),
-            value.as_ptr(),
-            RRF_RT_REG_BINARY,
+            root,
+            wide(path).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY,
             null_mut(),
             previous.as_mut_ptr().cast(),
             &mut len,
         )
     };
-    let prior = match code {
-        ERROR_FILE_NOT_FOUND => None,
-        ERROR_SUCCESS if len == 12 => Some(previous),
-        ERROR_SUCCESS | ERROR_MORE_DATA => return Err(ERROR_INVALID_DATA),
-        _ => return Err(code),
-    };
+    match code {
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        ERROR_SUCCESS if len == 12 => Ok(Some(previous)),
+        ERROR_SUCCESS | ERROR_MORE_DATA => Err(ERROR_INVALID_DATA),
+        _ => Err(code),
+    }
+}
+
+fn set_approval(root: HKEY, category: &str, name: &str, enable: bool) -> WinResult<()> {
+    let path = format!(r"{VERSION}\Explorer\StartupApproved\{category}");
+    let key = writable_key(root, &path, true)?;
+    let prior = read_approval(root, &path, name)?;
     // FILETIME is measured in 100 ns units since 1601.
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -175,7 +180,7 @@ fn change_approval(machine: bool, category: &str, name: &str, enable: bool) -> W
         enable,
         116_444_736_000_000_000 + (now.as_nanos() / 100) as u64,
     )?;
-    write_checked(&key, value.as_ptr(), REG_BINARY, record)
+    write_checked(&key, wide(name).as_ptr(), REG_BINARY, record)
 }
 
 fn package_update(expected: u32, current: u32, enable: bool) -> WinResult<u32> {

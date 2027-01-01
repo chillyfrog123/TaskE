@@ -6,7 +6,7 @@ A native Windows task manager with resource, power and network history.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows)
 ![Rust](https://img.shields.io/badge/Rust-GPUI-000000?style=flat-square&logo=rust)
-![Version](https://img.shields.io/badge/release-v0.6.4-FF963C?style=flat-square)
+![Version](https://img.shields.io/github/v/release/chillyfrog123/TaskE?style=flat-square&color=FF963C)
 
 [**Download TaskE**](https://github.com/chillyfrog123/TaskE/releases/latest) · [User guide](docs/usage.md) · [Background services](service/README.md)
 
@@ -24,7 +24,7 @@ A native Windows task manager with resource, power and network history.
 | Internet | Compare uploads, downloads and top apps by adapter. Hide adapters, change rate units and filter rankings. |
 | Services | Inspect Windows services and start, stop or restart them. |
 | Autostart | Review launch commands and enable or disable supported startup apps. |
-| Settings | Choose themes, navigation and process names. Set Ctrl+Shift+Esc or a custom shortcut. Manage each background service independently. |
+| Settings | Start TaskE at sign-in. Choose themes, navigation and process names. Set Ctrl+Shift+Esc or a custom shortcut. Manage each background service independently. |
 
 **Edit mode** lets you move or hide tabs and widgets, resize and reorder columns, and reset layouts. TaskE remembers your changes.
 
@@ -36,7 +36,9 @@ Screenshots use sample data. Power readings combine available sensors and estima
 
 ## Getting started
 
-Download the [Windows x64 ZIP](https://github.com/chillyfrog123/TaskE/releases/download/v0.6.4/TaskE-0.6.4-win-x64.zip), extract it and run **TaskE.exe**. The app uses the Microsoft Visual C++ x64 runtime.
+Run the Windows x64 installer to add TaskE to your Start menu. For the portable build, extract the ZIP to a permanent folder and open **TaskE.exe**. TaskE uses the Microsoft Visual C++ x64 runtime.
+
+TaskE opens when you sign in to Windows. To turn this off, go to **Settings → Integration → Start TaskE with Windows**. The installer remembers your choice on upgrades. The portable build registers TaskE the first time you open it. [Startup and uninstall details](docs/usage.md#start-with-windows)
 
 Open **Settings → Updates** for manual checks and automatic notifications. The Internet tab shows each current adapter name once and keeps past traffic in your totals.
 
@@ -51,4 +53,4 @@ cargo +stable-x86_64-pc-windows-msvc build --locked --release --bin TaskE
 cargo +stable-x86_64-pc-windows-msvc test --locked --release --bin TaskE
 ```
 
-Cargo builds both monitors and embeds them in `target\release\TaskE.exe`.
+Cargo builds both monitors and embeds them in `target\release\TaskE.exe`. To package the per-user installer, compile `installer\TaskE.iss` with Inno Setup 6.7.4 after the release build. The Windows build workflow tests the installer and packages both downloads.

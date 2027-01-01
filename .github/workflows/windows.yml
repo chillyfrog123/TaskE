@@ -1,0 +1,54 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/start-with-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: windows-x64-${{ hashFiles('Cargo.lock', 'service/power/Cargo.lock') }}
+      - name: Build TaskE and the embedded monitors
+        run: cargo +stable-x86_64-pc-windows-msvc build --locked --release --bin TaskE
+      - name: Run unit tests
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked --release --bin TaskE
+      - name: Package the portable build
+        run: |
+          $version = (Get-Item target/release/TaskE.exe).VersionInfo.ProductVersion
+          New-Item -ItemType Directory -Force dist
+          Compress-Archive target/release/TaskE.exe "dist/TaskE-$version-win-x64.zip"
+      - name: Build the per-user installer
+        run: |
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
+            throw 'Unexpected Inno Setup checksum'
+          }
+          $dir = "$env:RUNNER_TEMP\Inno"
+          $result = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`""
+          if ($result.ExitCode -ne 0) { throw 'Could not install Inno Setup' }
+          & "$dir\ISCC.exe" installer\TaskE.iss
+      - name: Verify install, upgrade, opt-out and uninstall
+        run: .\installer\test.ps1
+      - name: Record checksums
+        run: Get-FileHash dist/* | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TaskE-win-x64
+          path: dist/*
+          if-no-files-found: error
